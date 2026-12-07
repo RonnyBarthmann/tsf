@@ -1,0 +1,281 @@
+/* map_mesh.c - baut aus der Karte statische Meshes (Chunks x Materialien) fuer den Renderer */
+#include <stdlib.h>
+#include <string.h>
+#include "game/map.h"
+#include "render/meshgen.h"
+#include "core/util.h"
+
+#define CHUNK_SIZE 128.0f
+
+enum {
+  M_ASPHALT_2W, M_ASPHALT_1W, M_ROAD_GRAVEL, M_ROAD_DIRT, M_SHOULDER,
+  M_GRASS, M_FOREST, M_DIRT, M_GRAVEL, M_TREES, M_COUNT
+};
+static const float mat_uv_scale[M_COUNT] = {1, 1, 1, 1, 1, 0.2f, 0.2f, 0.25f, 0.25f, 1};
+
+typedef struct {
+  int cx, cz;
+  ts_meshbuf mb[M_COUNT];
+} chunk_t;
+
+typedef struct { chunk_t *c; int n, cap; } chunk_set;
+
+static chunk_t *get_chunk(chunk_set *s, float x, float z) {
+  int cx = (int)floorf(x / CHUNK_SIZE), cz = (int)floorf(z / CHUNK_SIZE);
+  for (int i = 0; i < s->n; i++) if (s->c[i].cx == cx && s->c[i].cz == cz) return &s->c[i];
+  chunk_t c; memset(&c, 0, sizeof c); c.cx = cx; c.cz = cz;
+  for (int k = 0; k < M_COUNT; k++) mb_init(&c.mb[k]);
+  TS_ARR_PUSH(s->c, s->n, s->cap, c);
+  return &s->c[s->n - 1];
+}
+
+/* ---------------- Texturen ---------------- */
+
+static float *make_tex(int kind, int size) {
+  float *t = ts_xmalloc((size_t)size * size * 3 * sizeof(float));
+  ts_rng rng; ts_rng_seed(&rng, 777u + (uint32_t)kind * 131u);
+  vec3 base; float amt;
+  switch (kind) {
+    case M_ASPHALT_2W: case M_ASPHALT_1W: base = v3(0.09f, 0.09f, 0.095f); amt = 0.25f; break;
+    case M_ROAD_GRAVEL: base = v3(0.30f, 0.27f, 0.22f); amt = 0.35f; break;
+    case M_ROAD_DIRT:   base = v3(0.22f, 0.15f, 0.09f); amt = 0.30f; break;
+    case M_SHOULDER:    base = v3(0.28f, 0.25f, 0.20f); amt = 0.30f; break;
+    case M_GRASS:       base = v3(0.10f, 0.22f, 0.05f); amt = 0.25f; break;
+    case M_FOREST:      base = v3(0.06f, 0.11f, 0.04f); amt = 0.30f; break;
+    case M_DIRT:        base = v3(0.20f, 0.14f, 0.08f); amt = 0.30f; break;
+    default:            base = v3(0.33f, 0.31f, 0.27f); amt = 0.30f; break;
+  }
+  for (int y = 0; y < size; y++)
+    for (int x = 0; x < size; x++) {
+      float u = (x + 0.5f) / size, v = (y + 0.5f) / size;
+      float n = 1.0f + (ts_rng_float(&rng) - 0.5f) * 2.0f * amt;
+      vec3 c = v3_scale(base, n);
+      if (kind == M_ASPHALT_2W || kind == M_ASPHALT_1W) {
+        if (u < 0.035f || u > 0.965f) c = v3_scale(v3(0.7f, 0.7f, 0.68f), n);
+        else if (kind == M_ASPHALT_2W && fabsf(u - 0.5f) < 0.012f && v < 0.375f) c = v3_scale(v3(0.75f, 0.72f, 0.5f), n);
+        else if (fabsf(u - 0.33f) < 0.05f || fabsf(u - 0.67f) < 0.05f) c = v3_scale(c, 0.92f); /* Spurrillen */
+      } else if (kind == M_ROAD_GRAVEL || kind == M_ROAD_DIRT) {
+        if (fabsf(u - 0.3f) < 0.08f || fabsf(u - 0.7f) < 0.08f) c = v3_scale(c, 0.8f);
+      }
+      float *p = &t[((size_t)y * size + x) * 3];
+      p[0] = c.x; p[1] = c.y; p[2] = c.z;
+    }
+  return t;
+}
+
+/* ---------------- Strassen ---------------- */
+
+static void add_road(chunk_set *cs, const ts_road *r) {
+  hermite3 h = ts_road_curve(r);
+  float len = hermite_length(&h, 32);
+  int N = (int)ceilf(len / 2.0f); if (N < 4) N = 4;
+  float half = r->width * 0.5f, sh = TS_SHOULDER_W;
+  int mat = r->type == ROAD_ASPHALT ? ((r->lanes_fwd == 1 && r->lanes_back == 1) ? M_ASPHALT_2W : M_ASPHALT_1W)
+          : (r->type == ROAD_GRAVEL ? M_ROAD_GRAVEL : M_ROAD_DIRT);
+  vec3 up = v3(0, 1, 0);
+  struct { vec3 L, R, oL, oR; float s; } prev, cur;
+  float s = 0; vec3 pc = hermite_eval(&h, 0);
+  for (int k = 0; k <= N; k++) {
+    float t = (float)k / N;
+    vec3 c = hermite_eval(&h, t);
+    vec3 rr = hermite_right(&h, t);
+    if (k > 0) s += v3_len(v3_sub(c, pc));
+    pc = c;
+    vec3 cy = v3(c.x, c.y + 0.02f, c.z);
+    cur.L = v3_madd(cy, rr, -half); cur.R = v3_madd(cy, rr, half);
+    cur.oL = v3_madd(cur.L, rr, -sh); cur.oL.y -= 0.17f;
+    cur.oR = v3_madd(cur.R, rr, sh);  cur.oR.y -= 0.17f;
+    cur.s = s;
+    if (k > 0) {
+      vec3 mid = v3_scale(v3_add(v3_add(prev.L, prev.R), v3_add(cur.L, cur.R)), 0.25f);
+      chunk_t *ch = get_chunk(cs, mid.x, mid.z);
+      float va = prev.s / 8.0f, vb = cur.s / 8.0f;
+      ts_meshbuf *mb = &ch->mb[mat];
+      uint32_t aL = mb_vertex(mb, prev.L, up, v2(0, va), v3(1, 1, 1));
+      uint32_t aR = mb_vertex(mb, prev.R, up, v2(1, va), v3(1, 1, 1));
+      uint32_t bL = mb_vertex(mb, cur.L, up, v2(0, vb), v3(1, 1, 1));
+      uint32_t bR = mb_vertex(mb, cur.R, up, v2(1, vb), v3(1, 1, 1));
+      mb_quad(mb, aL, aR, bR, bL);
+      ts_meshbuf *sb = &ch->mb[M_SHOULDER];
+      float ua = prev.s * 0.5f, ub = cur.s * 0.5f;
+      /* links: aussen(L) -> innen(R) */
+      uint32_t a0 = mb_vertex(sb, prev.oL, up, v2(0, ua), v3(1, 1, 1));
+      uint32_t a1 = mb_vertex(sb, prev.L, up, v2(1, ua), v3(1, 1, 1));
+      uint32_t b0 = mb_vertex(sb, cur.oL, up, v2(0, ub), v3(1, 1, 1));
+      uint32_t b1 = mb_vertex(sb, cur.L, up, v2(1, ub), v3(1, 1, 1));
+      mb_quad(sb, a0, a1, b1, b0);
+      /* rechts: innen(L) -> aussen(R) */
+      a0 = mb_vertex(sb, prev.R, up, v2(0, ua), v3(1, 1, 1));
+      a1 = mb_vertex(sb, prev.oR, up, v2(1, ua), v3(1, 1, 1));
+      b0 = mb_vertex(sb, cur.R, up, v2(0, ub), v3(1, 1, 1));
+      b1 = mb_vertex(sb, cur.oR, up, v2(1, ub), v3(1, 1, 1));
+      mb_quad(sb, a0, a1, b1, b0);
+    }
+    prev = cur;
+  }
+}
+
+/* ---------------- Flaechen ---------------- */
+
+static void add_area_tri(chunk_set *cs, const ts_area *a) {
+  /* 3 cm unter die Strassen legen: vermeidet Z-Fighting bei gleicher Hoehe (Z-Buffer-Praezision) */
+  vec3 p0 = a->p[0], p1 = a->p[1], p2 = a->p[2];
+  p0.y -= 0.03f; p1.y -= 0.03f; p2.y -= 0.03f;
+  vec3 n = v3_cross(v3_sub(p1, p0), v3_sub(p2, p0));
+  if (n.y < 0) { vec3 t = p1; p1 = p2; p2 = t; n = v3_neg(n); }
+  n = v3_norm(n);
+  int mat = a->type == AREA_GRASS ? M_GRASS : (a->type == AREA_FOREST ? M_FOREST : (a->type == AREA_DIRT ? M_DIRT : M_GRAVEL));
+  vec3 cen = v3_scale(v3_add(v3_add(p0, p1), p2), 1.0f / 3.0f);
+  chunk_t *ch = get_chunk(cs, cen.x, cen.z);
+  ts_meshbuf *mb = &ch->mb[mat];
+  float uvs = mat_uv_scale[mat];
+  vec3 w = v3(1, 1, 1);
+  uint32_t i0 = mb_vertex(mb, p0, n, v2(p0.x * uvs, p0.z * uvs), w);
+  uint32_t i1 = mb_vertex(mb, p1, n, v2(p1.x * uvs, p1.z * uvs), w);
+  uint32_t i2 = mb_vertex(mb, p2, n, v2(p2.x * uvs, p2.z * uvs), w);
+  mb_tri(mb, i0, i1, i2);
+}
+
+/* ---------------- Baeume ---------------- */
+
+static void add_cone(ts_meshbuf *mb, vec3 base, float radius, float height, int segs, float rot, vec3 col) {
+  vec3 apex = v3(base.x, base.y + height, base.z);
+  uint32_t ap = mb_vertex(mb, apex, v3(0, 1, 0), v2(0.5f, 1), col);
+  uint32_t first = mb->nv;
+  for (int i = 0; i <= segs; i++) {
+    float a = rot + 2.0f * TS_PI * i / segs;
+    vec3 n = v3_norm(v3(cosf(a), 0.5f, sinf(a)));
+    mb_vertex(mb, v3(base.x + cosf(a) * radius, base.y, base.z + sinf(a) * radius), n, v2(0, 0), col);
+  }
+  for (int i = 0; i < segs; i++) mb_tri(mb, first + i, ap, first + i + 1);
+}
+
+static void add_tree(chunk_set *cs, const ts_tree *t, ts_rng *rng) {
+  chunk_t *ch = get_chunk(cs, t->pos.x, t->pos.z);
+  ts_meshbuf *mb = &ch->mb[M_TREES];
+  float s = t->scale > 0.1f ? t->scale : 1.0f;
+  float g = 0.8f + 0.4f * ts_rng_float(rng);
+  vec3 trunk = v3(0.20f * g, 0.12f * g, 0.06f * g);
+  mb_box(mb, v3(t->pos.x, t->pos.y + 1.0f * s, t->pos.z), v3(0.18f * s, 1.0f * s, 0.18f * s), trunk, 1.0f);
+  if (t->type == TREE_PINE) {
+    vec3 leaf = v3(0.03f * g, 0.12f * g, 0.04f * g);
+    add_cone(mb, v3(t->pos.x, t->pos.y + 1.2f * s, t->pos.z), 1.7f * s, 3.6f * s, 8, t->yaw, leaf);
+    add_cone(mb, v3(t->pos.x, t->pos.y + 3.2f * s, t->pos.z), 1.2f * s, 3.0f * s, 8, t->yaw + 0.4f, leaf);
+  } else {
+    vec3 leaf = v3(0.06f * g, 0.20f * g, 0.04f * g);
+    int segs = 7;
+    vec3 ctr = v3(t->pos.x, t->pos.y + 3.4f * s, t->pos.z);
+    float R = 1.9f * s, H = 1.7f * s;
+    uint32_t top = mb_vertex(mb, v3(ctr.x, ctr.y + H, ctr.z), v3(0, 1, 0), v2(0, 0), leaf);
+    uint32_t bot = mb_vertex(mb, v3(ctr.x, ctr.y - H, ctr.z), v3(0, -1, 0), v2(0, 0), leaf);
+    uint32_t first = mb->nv;
+    for (int i = 0; i <= segs; i++) {
+      float a = t->yaw + 2.0f * TS_PI * i / segs;
+      mb_vertex(mb, v3(ctr.x + cosf(a) * R, ctr.y, ctr.z + sinf(a) * R), v3(cosf(a), 0, sinf(a)), v2(0, 0), leaf);
+    }
+    for (int i = 0; i < segs; i++) {
+      mb_tri(mb, first + i, top, first + i + 1);
+      mb_tri(mb, first + i, first + i + 1, bot);
+    }
+  }
+}
+
+static int near_road(const ts_map *m, float x, float z, float margin) {
+  for (int i = 0; i < m->nroads; i++) {
+    const ts_road_cache *c = &m->rc[i];
+    float e = margin;
+    if (x < c->minx - e || x > c->maxx + e || z < c->minz - e || z > c->maxz + e) continue;
+    float lim = c->half + c->shoulder + margin;
+    for (int k = 0; k + 1 < c->n; k++) {
+      vec3 a = c->pts[k], b = c->pts[k + 1];
+      float abx = b.x - a.x, abz = b.z - a.z, l2 = abx * abx + abz * abz;
+      float t = l2 > 1e-9f ? ((x - a.x) * abx + (z - a.z) * abz) / l2 : 0;
+      t = ts_clampf(t, 0, 1);
+      float dx = x - (a.x + abx * t), dz = z - (a.z + abz * t);
+      if (dx * dx + dz * dz < lim * lim) return 1;
+    }
+  }
+  return 0;
+}
+
+static void scatter_forest(chunk_set *cs, ts_map *m, int ai, ts_rng *rng) {
+  const ts_area *a = &m->areas[ai];
+  if (a->type != AREA_FOREST || a->tree_density <= 0) return;
+  float det = (a->p[1].x - a->p[0].x) * (a->p[2].z - a->p[0].z) - (a->p[2].x - a->p[0].x) * (a->p[1].z - a->p[0].z);
+  float area = fabsf(det) * 0.5f;
+  int n = (int)(area * a->tree_density / 100.0f);
+  if (n > 6000) n = 6000;
+  ts_rng local; ts_rng_seed(&local, 9001u + (uint32_t)ai * 7919u);
+  for (int i = 0; i < n; i++) {
+    float r1 = sqrtf(ts_rng_float(&local)), r2 = ts_rng_float(&local);
+    float w0 = 1 - r1, w1 = r1 * (1 - r2), w2 = r1 * r2;
+    vec3 p = v3(w0 * a->p[0].x + w1 * a->p[1].x + w2 * a->p[2].x,
+                w0 * a->p[0].y + w1 * a->p[1].y + w2 * a->p[2].y,
+                w0 * a->p[0].z + w1 * a->p[1].z + w2 * a->p[2].z);
+    if (near_road(m, p.x, p.z, 3.0f)) continue;
+    ts_tree t = {p, ts_rng_float(&local) * 6.28f, (ts_rng_float(&local) < 0.65f) ? TREE_PINE : TREE_ROUND,
+                 0.7f + 0.7f * ts_rng_float(&local)};
+    add_tree(cs, &t, rng);
+  }
+}
+
+/* ---------------- Aufbau ---------------- */
+
+static void push_mesh(ts_map_render *mr, ts_mesh_id id) {
+  TS_ARR_PUSH(mr->meshes, mr->nmeshes, mr->capmeshes, id);
+}
+
+void ts_map_render_free(ts_map_render *mr) {
+  if (!mr->be) return;
+  for (int i = 0; i < mr->nmeshes; i++) mr->be->mesh_destroy(mr->rd, mr->meshes[i]);
+  for (int i = 0; i < 16; i++) if (mr->tex[i] >= 0) mr->be->texture_destroy(mr->rd, mr->tex[i]);
+  free(mr->meshes); free(mr->inst);
+  memset(mr, 0, sizeof *mr);
+}
+
+void ts_map_render_build(ts_map_render *mr, ts_map *m, const ts_backend *be, ts_renderer *rd) {
+  ts_map_render_free(mr);
+  mr->be = be; mr->rd = rd;
+  for (int i = 0; i < 16; i++) mr->tex[i] = TS_INVALID;
+  if (!m->cache_valid) ts_map_update_cache(m);
+
+  for (int k = 0; k < M_TREES; k++) {
+    int sz = (k <= M_ASPHALT_1W || k == M_ROAD_GRAVEL || k == M_ROAD_DIRT) ? 128 : 64;
+    float *px = make_tex(k, sz);
+    ts_texture_desc td = {sz, sz, px};
+    mr->tex[k] = be->texture_create(rd, &td);
+    free(px);
+  }
+
+  chunk_set cs; memset(&cs, 0, sizeof cs);
+  ts_rng rng; ts_rng_seed(&rng, 4242);
+  for (int i = 0; i < m->nroads; i++) add_road(&cs, &m->roads[i]);
+  for (int i = 0; i < m->nareas; i++) { add_area_tri(&cs, &m->areas[i]); scatter_forest(&cs, m, i, &rng); }
+  for (int i = 0; i < m->ntrees; i++) add_tree(&cs, &m->trees[i], &rng);
+
+  /* Basisboden (sehr gross) */
+  {
+    ts_meshbuf mb; mb_init(&mb);
+    mb_grid(&mb, -4000, -4000, 8000, 8000, -0.1f, 80, 80, 0.2f, v3(1, 1, 1));
+    ts_mesh_id id = mb_upload(&mb, be, rd);
+    mb_free(&mb);
+    push_mesh(mr, id);
+    ts_instance in = {id, mr->tex[M_GRASS], m4_identity(), v3(0.85f, 0.85f, 0.85f), TS_INST_VISIBLE, NULL, 0};
+    TS_ARR_PUSH(mr->inst, mr->ninst, mr->capinst, in);
+  }
+
+  for (int c = 0; c < cs.n; c++) {
+    for (int k = 0; k < M_COUNT; k++) {
+      ts_meshbuf *mb = &cs.c[c].mb[k];
+      if (mb->ni > 0) {
+        ts_mesh_id id = mb_upload(mb, be, rd);
+        push_mesh(mr, id);
+        ts_instance in = {id, k == M_TREES ? TS_INVALID : mr->tex[k], m4_identity(), v3(1, 1, 1),
+                          TS_INST_VISIBLE | (k == M_TREES ? TS_INST_DOUBLE_SIDED : 0), NULL, 0};
+        TS_ARR_PUSH(mr->inst, mr->ninst, mr->capinst, in);
+      }
+      mb_free(mb);
+    }
+  }
+  free(cs.c);
+}

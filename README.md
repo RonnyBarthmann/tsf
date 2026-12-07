@@ -1,0 +1,81 @@
+# TruckSim (tsf)
+
+Ein Truck-Simulator in C11 als ein zusammenhängendes Projekt: eigener Software-Renderer,
+optionaler OpenGL-Backend, eigene Physik-Engine, Spiellogik mit Menü und ein Karteneditor.
+Hauptziel ist Debian/Ubuntu (GNOME/KDE, X11/Wayland), der Code ist aber so portabel wie möglich gehalten.
+
+## Funktionen
+
+**Renderer** (`src/render/`)
+- Software-Renderer als Standard, einzige Abhängigkeit ist SDL2 (nur zur Ausgabe).
+- Pipeline: Mesh-Tabelle → Szene/Pfad-Animation → Vertex-Shader → Clipping → Viewport → Backface-Culling → Rasterizer mit Pixel-Shader → Post-Processing.
+- Helligkeit wird als HDR-Float gerechnet. Erst am Ende: Belichtung (Auto-Exposure/Eye Adaptation), Tonemapping (Clamp/Reinhard/ACES), sRGB-Umwandlung.
+- Dithering per Fehlerdiffusion (Floyd-Steinberg) mit einstellbarer Farbtiefe 1–8 Bit pro Kanal (Retro-Look).
+- Debug-Ansichten: Textur, Z-Buffer, Wireframe, Normalen (View-Space), Normalen (World-Space).
+- OpenGL-3.3-Backend (`gl_renderer.c`) als Drop-in: wird nur gebaut, wenn OpenGL gefunden wird. Dort ist das Dithering geordnet (Bayer) statt Fehlerdiffusion.
+- Vulkan-Backend: noch nicht implementiert. Die Schnittstelle (`ts_backend`) ist vorbereitet, CMake nimmt `src/render/vk_renderer.c` automatisch auf, sobald es existiert und Vulkan gefunden wird.
+
+**Physik** (`src/physics/`)
+- Starrkörper für Zugmaschine und Auflieger (Sattelkupplung), Radaufhängung mit Federn/Dämpfern/Stabilisator.
+- Reifenmodell mit kombiniertem Schlupf, Antriebsstrang mit Motorkennlinie, Kupplung, 12-Gang-Automatik, offenem Differenzial und Differenzialsperre. Ein Rad in der Luft verliert ohne Sperre die Antriebskraft, Räder können durchdrehen.
+- Lenkung wirkt nur auf die Vorderräder, der Auflieger zieht zurück.
+- NPC-Fahrzeuge fahren „auf Schienen“ (Hermite-Pfade), bis sie berührt werden, dann simulierte Physik.
+
+**Spiel** (`src/game/`)
+- Karte = Objektliste: Straßensegmente als Hermite-Spline zwischen zwei Endpunkten (X, Y, Z + Drehung), Spuren per Versatz von der Mitte, Dreiecksflächen (Wiese/Wald/Erde/Schotter, Baumdichte), Einzelbäume.
+- Menü: Tastenbelegung (je zwei Tasten pro Aktion), LKW-Konfiguration (Leistung, Gewicht, max. Drehzahl, Getriebe …), Grundeinstellungen (Backend, Auflösung, Farbtiefe …).
+- Vier Kameras: Fahrer, Rad, Vogelperspektive, FreeCam.
+
+**Karteneditor** (`src/editor/`)
+- Draufsicht, gleicher Renderer wie das Spiel. Straßen (als Klickkette), Flächen und Bäume setzen, Punkte ziehen, Richtung drehen, Attribute ändern.
+- Mausrad ändert die Höhe (Y) des angefassten Punktes; Z-Buffer-Ansicht zeigt die Höhe als Helligkeit.
+- Undo, Speichern, Laden.
+
+## Bauen
+
+```
+sudo apt install build-essential cmake libsdl2-dev     # optional: libgl-dev für OpenGL
+cmake -S . -B build && cmake --build build -j
+```
+
+Alternativ nur mit Make (nur Software-Renderer): `make`.
+
+Zusätzlich entsteht das Testprogramm `simtest` (Physik ohne SDL): `./build/simtest accel|steer|npc [empty|notrailer]`.
+
+## Starten
+
+```
+./build/trucksim                       # Spiel
+./build/trucksim --backend opengl      # OpenGL statt Software-Renderer
+./build/trucksim --map maps/demo.map
+./build/trucksim --editor [--map datei.map] [--demo]
+```
+
+Weitere Optionen: `--frames N --shot out.ppm` (Screenshot, auch ohne Fenster mit `SDL_VIDEODRIVER=dummy`),
+`--view 0..4`, `--bits 1..8`, `--camera 0..3`, `--cam x y z yaw pitch`, `--page N`, `--save-demo datei.map`, `--testscene`.
+Einstellungen stehen in `settings.cfg` und werden beim Beenden gespeichert.
+
+## Standardsteuerung
+
+| Taste | Aktion |
+|---|---|
+| W/S, Pfeile | Gas / Bremse |
+| A/D | Lenken |
+| E / Q | Schalten (R-N-D) |
+| Leertaste / X | Handbremse / Differenzialsperre |
+| C / V | Kamera wechseln / Radkamera |
+| R | LKW zurücksetzen |
+| Esc oder Tab | Menü |
+| F1–F5 | Ansicht: Textur, Z-Buffer, Wireframe, Normalen (View/Welt) |
+| F6, `[` `]` | Dithering, Farbtiefe |
+| F7, F8, `-` `=` | Auto-Belichtung, Tonemapping, manuelle Belichtung |
+
+Alle Tasten lassen sich im Menü ändern. Im Editor zeigt `H` die Hilfe.
+
+## Projektstand
+
+Siehe `TODO.md` und `PROGRESS.md`. Offen sind u. a. das Vulkan-Backend, Kreuzungen und mehrspurige Straßen, Kollision mit Waldbäumen sowie ein Menüeintrag für den Editor.
+
+## Lizenz
+
+GNU General Public License, Version 3 oder neuer (siehe `LICENSE`).
