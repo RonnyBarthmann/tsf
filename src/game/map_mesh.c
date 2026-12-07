@@ -9,9 +9,9 @@
 
 enum {
   M_ASPHALT_2W, M_ASPHALT_1W, M_ROAD_GRAVEL, M_ROAD_DIRT, M_SHOULDER,
-  M_GRASS, M_FOREST, M_DIRT, M_GRAVEL, M_TREES, M_COUNT
+  M_GRASS, M_FOREST, M_DIRT, M_GRAVEL, M_MARK_W, M_MARK_Y, M_TREES, M_COUNT
 };
-static const float mat_uv_scale[M_COUNT] = {1, 1, 1, 1, 1, 0.2f, 0.2f, 0.25f, 0.25f, 1};
+static const float mat_uv_scale[M_COUNT] = {1, 1, 1, 1, 1, 0.2f, 0.2f, 0.25f, 0.25f, 1, 1, 1};
 
 typedef struct {
   int cx, cz;
@@ -43,18 +43,16 @@ static float *make_tex(int kind, int size) {
     case M_GRASS:       base = v3(0.10f, 0.22f, 0.05f); amt = 0.25f; break;
     case M_FOREST:      base = v3(0.06f, 0.11f, 0.04f); amt = 0.30f; break;
     case M_DIRT:        base = v3(0.20f, 0.14f, 0.08f); amt = 0.30f; break;
+    case M_MARK_W:      base = v3(0.72f, 0.72f, 0.70f); amt = 0.06f; break;
+    case M_MARK_Y:      base = v3(0.72f, 0.58f, 0.10f); amt = 0.06f; break;
     default:            base = v3(0.33f, 0.31f, 0.27f); amt = 0.30f; break;
   }
   for (int y = 0; y < size; y++)
     for (int x = 0; x < size; x++) {
-      float u = (x + 0.5f) / size, v = (y + 0.5f) / size;
+      float u = (x + 0.5f) / size;
       float n = 1.0f + (ts_rng_float(&rng) - 0.5f) * 2.0f * amt;
       vec3 c = v3_scale(base, n);
-      if (kind == M_ASPHALT_2W || kind == M_ASPHALT_1W) {
-        if (u < 0.035f || u > 0.965f) c = v3_scale(v3(0.7f, 0.7f, 0.68f), n);
-        else if (kind == M_ASPHALT_2W && fabsf(u - 0.5f) < 0.012f && v < 0.375f) c = v3_scale(v3(0.75f, 0.72f, 0.5f), n);
-        else if (fabsf(u - 0.33f) < 0.05f || fabsf(u - 0.67f) < 0.05f) c = v3_scale(c, 0.92f); /* Spurrillen */
-      } else if (kind == M_ROAD_GRAVEL || kind == M_ROAD_DIRT) {
+      if (kind == M_ROAD_GRAVEL || kind == M_ROAD_DIRT) {
         if (fabsf(u - 0.3f) < 0.08f || fabsf(u - 0.7f) < 0.08f) c = v3_scale(c, 0.8f);
       }
       float *p = &t[((size_t)y * size + x) * 3];
@@ -65,15 +63,60 @@ static float *make_tex(int kind, int size) {
 
 /* ---------------- Strassen ---------------- */
 
-static void add_road(chunk_set *cs, const ts_road *r) {
+/* Stuetzstellen entlang der Strasse (fuer Markierungen) */
+typedef struct { vec3 c, rr; float s; } road_sample;
+
+static void sample_at(const road_sample *sm, int n, float s, vec3 *c, vec3 *rr) {
+  int i = 0;
+  while (i + 2 < n && sm[i + 1].s < s) i++;
+  float span = sm[i + 1].s - sm[i].s;
+  float f = span > 1e-6f ? ts_clampf((s - sm[i].s) / span, 0, 1) : 0;
+  *c = v3_lerp(sm[i].c, sm[i + 1].c, f);
+  *rr = v3_norm(v3_lerp(sm[i].rr, sm[i + 1].rr, f));
+}
+
+/* Streifen [sa,sb] bei seitlichem Abstand d (positiv = rechts), Breite w */
+static void mark_strip(chunk_set *cs, const road_sample *sm, int n, float sa, float sb, float d, float w, int mat) {
+  vec3 ca, ra, cb, rb;
+  sample_at(sm, n, sa, &ca, &ra); sample_at(sm, n, sb, &cb, &rb);
+  vec3 up = v3(0, 1, 0);
+  vec3 mid = v3_scale(v3_add(ca, cb), 0.5f);
+  chunk_t *ch = get_chunk(cs, mid.x, mid.z);
+  ts_meshbuf *mb = &ch->mb[mat];
+  const float Y = 0.035f;
+  vec3 aL = v3_madd(ca, ra, d - w * 0.5f), aR = v3_madd(ca, ra, d + w * 0.5f);
+  vec3 bL = v3_madd(cb, rb, d - w * 0.5f), bR = v3_madd(cb, rb, d + w * 0.5f);
+  aL.y += Y; aR.y += Y; bL.y += Y; bR.y += Y;
+  uint32_t i0 = mb_vertex(mb, aL, up, v2(0, 0), v3(1, 1, 1)), i1 = mb_vertex(mb, aR, up, v2(1, 0), v3(1, 1, 1));
+  uint32_t i2 = mb_vertex(mb, bR, up, v2(1, 1), v3(1, 1, 1)), i3 = mb_vertex(mb, bL, up, v2(0, 1), v3(1, 1, 1));
+  mb_quad(mb, i0, i1, i2, i3);
+}
+
+/* Linie ueber [s0,s1]; dashed: Strich 3 m / Luecke 6 m; solid: durchgehend (in <=2 m Stuecken) */
+static void mark_line(chunk_set *cs, const road_sample *sm, int n, float s0, float s1, float d, float w, int mat, int dashed) {
+  if (s1 - s0 < 0.5f) return;
+  if (!dashed) {
+    for (float s = s0; s < s1 - 1e-3f; s += 2.0f) mark_strip(cs, sm, n, s, fminf(s + 2.0f, s1), d, w, mat);
+    return;
+  }
+  const float period = 9.0f, dash = 3.0f;
+  for (float s = floorf(s0 / period) * period; s < s1; s += period) {
+    float a = fmaxf(s, s0), b = fminf(s + dash, s1);
+    if (b - a < 0.3f) continue;
+    for (float q = a; q < b - 1e-3f; q += 2.0f) mark_strip(cs, sm, n, q, fminf(q + 2.0f, b), d, w, mat);
+  }
+}
+
+/* jr0/jr1: Radius der Kreuzung am Strassenanfang/-ende (0 = keine) -> Markierungen enden davor */
+static void add_road(chunk_set *cs, const ts_road *r, float jr0, float jr1) {
   hermite3 h = ts_road_curve(r);
   float len = hermite_length(&h, 32);
   int N = (int)ceilf(len / 2.0f); if (N < 4) N = 4;
   float half = r->width * 0.5f, sh = TS_SHOULDER_W;
-  int mat = r->type == ROAD_ASPHALT ? ((r->lanes_fwd == 1 && r->lanes_back == 1) ? M_ASPHALT_2W : M_ASPHALT_1W)
-          : (r->type == ROAD_GRAVEL ? M_ROAD_GRAVEL : M_ROAD_DIRT);
+  int mat = r->type == ROAD_ASPHALT ? M_ASPHALT_1W : (r->type == ROAD_GRAVEL ? M_ROAD_GRAVEL : M_ROAD_DIRT);
   vec3 up = v3(0, 1, 0);
   struct { vec3 L, R, oL, oR; float s; } prev, cur;
+  road_sample *sm = ts_xmalloc((size_t)(N + 1) * sizeof(road_sample));
   float s = 0; vec3 pc = hermite_eval(&h, 0);
   for (int k = 0; k <= N; k++) {
     float t = (float)k / N;
@@ -81,6 +124,7 @@ static void add_road(chunk_set *cs, const ts_road *r) {
     vec3 rr = hermite_right(&h, t);
     if (k > 0) s += v3_len(v3_sub(c, pc));
     pc = c;
+    sm[k].c = c; sm[k].rr = rr; sm[k].s = s;
     vec3 cy = v3(c.x, c.y + 0.02f, c.z);
     cur.L = v3_madd(cy, rr, -half); cur.R = v3_madd(cy, rr, half);
     cur.oL = v3_madd(cur.L, rr, -sh); cur.oL.y -= 0.17f;
@@ -113,6 +157,77 @@ static void add_road(chunk_set *cs, const ts_road *r) {
     }
     prev = cur;
   }
+
+  /* ---- Markierungen (nur Asphalt) ---- */
+  if (r->type == ROAD_ASPHALT) {
+    float total = sm[N].s;
+    float s0 = jr0 > 0 ? jr0 : 0.0f, s1 = total - (jr1 > 0 ? jr1 : 0.0f);
+    int nl = r->lanes_fwd + r->lanes_back;
+    float lw = nl > 0 ? r->width / nl : TS_LANE_W;
+    float dv = -half + r->lanes_back * lw;                  /* Mittellinie (Richtungstrennung) */
+    mark_line(cs, sm, N + 1, s0, s1, -half + 0.3f, 0.15f, M_MARK_W, 0);      /* Randlinien */
+    mark_line(cs, sm, N + 1, s0, s1, half - 0.3f, 0.15f, M_MARK_W, 0);
+    if (r->lanes_fwd > 0 && r->lanes_back > 0) {
+      int multi = r->lanes_fwd > 1 || r->lanes_back > 1;
+      if (multi) {   /* doppelte, durchgezogene Mittellinie */
+        mark_line(cs, sm, N + 1, s0, s1, dv - 0.15f, 0.12f, M_MARK_Y, 0);
+        mark_line(cs, sm, N + 1, s0, s1, dv + 0.15f, 0.12f, M_MARK_Y, 0);
+      } else mark_line(cs, sm, N + 1, s0, s1, dv, 0.15f, M_MARK_Y, 1);
+    }
+    for (int i = 1; i < r->lanes_fwd; i++) mark_line(cs, sm, N + 1, s0, s1, dv + lw * i, 0.12f, M_MARK_W, 1);
+    for (int j = 1; j < r->lanes_back; j++) mark_line(cs, sm, N + 1, s0, s1, dv - lw * j, 0.12f, M_MARK_W, 1);
+  }
+  free(sm);
+}
+
+/* ---------------- Kreuzungen ---------------- */
+
+/* Knoten, an denen >= 3 Strassenenden zusammentreffen: Asphaltflaeche + Markierungsende */
+typedef struct { vec3 c; float r; int n; int mat; } jnode;
+
+static int find_junctions(const ts_map *m, jnode **out, float *jr /* [nroads*2] */) {
+  int cap = 0, n = 0; jnode *js = NULL;
+  for (int i = 0; i < m->nroads * 2; i++) jr[i] = 0;
+  for (int i = 0; i < m->nroads; i++)
+    for (int k = 0; k < 2; k++) {
+      vec3 p = k ? m->roads[i].p1 : m->roads[i].p0;
+      float hw = m->roads[i].width * 0.5f + 0.4f;
+      int f = -1;
+      for (int j = 0; j < n; j++) if (hypotf(js[j].c.x - p.x, js[j].c.z - p.z) < 1.5f) { f = j; break; }
+      if (f < 0) {
+        jnode nd = {p, hw, 1, m->roads[i].type == ROAD_ASPHALT};
+        TS_ARR_PUSH(js, n, cap, nd);
+      } else {
+        js[f].c = v3_lerp(js[f].c, p, 1.0f / (js[f].n + 1)); js[f].n++;
+        if (hw > js[f].r) js[f].r = hw;
+        if (m->roads[i].type == ROAD_ASPHALT) js[f].mat = 1;
+      }
+    }
+  for (int i = 0; i < m->nroads; i++)
+    for (int k = 0; k < 2; k++) {
+      vec3 p = k ? m->roads[i].p1 : m->roads[i].p0;
+      for (int j = 0; j < n; j++) if (js[j].n >= 3 && hypotf(js[j].c.x - p.x, js[j].c.z - p.z) < 1.5f) jr[i * 2 + k] = js[j].r + 0.5f;
+    }
+  *out = js;
+  return n;
+}
+
+static void add_junction(chunk_set *cs, const jnode *j) {
+  chunk_t *ch = get_chunk(cs, j->c.x, j->c.z);
+  ts_meshbuf *mb = &ch->mb[j->mat ? M_ASPHALT_1W : M_ROAD_GRAVEL];
+  vec3 up = v3(0, 1, 0);
+  const int SEG = 20;
+  vec3 ctr = v3(j->c.x, j->c.y + 0.025f, j->c.z);
+  uint32_t ic = mb_vertex(mb, ctr, up, v2(0.5f, 0.5f), v3(1, 1, 1));
+  uint32_t first = 0, prevv = 0;
+  for (int k = 0; k <= SEG; k++) {
+    float a = (float)k / SEG * 2.0f * TS_PI;
+    vec3 p = v3(j->c.x + cosf(a) * j->r, j->c.y + 0.025f, j->c.z + sinf(a) * j->r);
+    uint32_t v = mb_vertex(mb, p, up, v2(0.5f + cosf(a) * 0.5f, 0.5f + sinf(a) * 0.5f), v3(1, 1, 1));
+    if (k == 0) first = v; else mb_tri(mb, ic, prevv, v);
+    prevv = v;
+  }
+  (void)first;
 }
 
 /* ---------------- Flaechen ---------------- */
@@ -249,7 +364,11 @@ void ts_map_render_build(ts_map_render *mr, ts_map *m, const ts_backend *be, ts_
 
   chunk_set cs; memset(&cs, 0, sizeof cs);
   ts_rng rng; ts_rng_seed(&rng, 4242);
-  for (int i = 0; i < m->nroads; i++) add_road(&cs, &m->roads[i]);
+  float *jr = ts_xcalloc((size_t)(m->nroads * 2 + 2), sizeof(float));
+  jnode *js = NULL; int njs = find_junctions(m, &js, jr);
+  for (int i = 0; i < m->nroads; i++) add_road(&cs, &m->roads[i], jr[i * 2], jr[i * 2 + 1]);
+  for (int j = 0; j < njs; j++) if (js[j].n >= 3) add_junction(&cs, &js[j]);
+  free(js); free(jr);
   for (int i = 0; i < m->nareas; i++) { add_area_tri(&cs, &m->areas[i]); scatter_forest(&cs, m, i, &rng); }
   for (int i = 0; i < m->ntrees; i++) add_tree(&cs, &m->trees[i], &rng);
 

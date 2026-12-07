@@ -44,3 +44,4 @@ Phase 6a: UI-Overlay (ts_ui_cmd + Font) im Renderer, dann 6b..6e. Danach Phase 7
   Vulkan: nicht umgesetzt (keine Header im Sandbox). Fix: Flaechen 3 cm unter Strassen gelegt (Z-Fighting im SW-Renderer), Basisboden 80x80 Raster.
   Offen/Polish: Vulkan, Kreuzungen/Mehrspur, Baumkollision fuer Waldbaeume, Fahrerkamera-Motorhaube, Menue-Eintrag fuer Editor (aktuell --editor).
 - Fahrersicht blendet Kabine aus (Innenansicht). Hinweis: Spiel speichert settings.cfg beim Beenden (auch --bits/--backend Overrides).
+- Session 3: Mehrspur (Markierungen als Geometrie, Spurversatz mit Mittellinie dv), Kreuzungen (>=3 Enden -> Flaeche, NPC-Abbiegen), ts_map_split_road + Editor-Taste K, maps/junction.map. Offen: Baumkollision Wald, Editor-Menueeintrag, Vulkan.

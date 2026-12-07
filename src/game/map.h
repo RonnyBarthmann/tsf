@@ -68,6 +68,9 @@ void ts_map_remove_road(ts_map *m, int i);
 void ts_map_remove_area(ts_map *m, int i);
 void ts_map_remove_tree(ts_map *m, int i);
 
+/* Teilt Strasse i bei Kurvenparameter t (0..1) in zwei Segmente; Rueckgabe: Index des zweiten Segments, -1 bei Fehler */
+int ts_map_split_road(ts_map *m, int i, float t);
+
 ts_road ts_road_default(vec3 p0, float yaw0, vec3 p1, float yaw1);
 hermite3 ts_road_curve(const ts_road *r);
 

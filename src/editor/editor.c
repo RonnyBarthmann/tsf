@@ -404,6 +404,10 @@ static void attr_keys(ts_editor *e) {
     if (KP(SDL_SCANCODE_2)) r->lanes_fwd = r->lanes_fwd < 3 ? r->lanes_fwd + 1 : 3;
     if (KP(SDL_SCANCODE_3)) r->lanes_back = r->lanes_back > 0 ? r->lanes_back - 1 : 0;
     if (KP(SDL_SCANCODE_4)) r->lanes_back = r->lanes_back < 3 ? r->lanes_back + 1 : 3;
+    if (KP(SDL_SCANCODE_1) || KP(SDL_SCANCODE_2) || KP(SDL_SCANCODE_3) || KP(SDL_SCANCODE_4)) {
+      int nl = r->lanes_fwd + r->lanes_back;
+      if (nl > 0) r->width = TS_LANE_W * (float)nl;     /* Breite folgt der Spurzahl */
+    }
     if (d56) r->width = ts_clampf(r->width + d56 * (fast ? 2.0f : 0.5f), 2.0f, 30.0f);
     if (KP(SDL_SCANCODE_7)) r->tension = ts_clampf(r->tension - 0.1f, 0.2f, 3.0f);
     if (KP(SDL_SCANCODE_8)) r->tension = ts_clampf(r->tension + 0.1f, 0.2f, 3.0f);
@@ -448,6 +452,16 @@ static void update_keys(ts_editor *e, float dt) {
       float wx, wz; ts_ed_screen_to_world(e, p->mouse_x, p->mouse_y, &wx, &wz);
       undo_push(e);
       e->map.spawn_pos.x = wx; e->map.spawn_pos.z = wz; e->sel = SEL_SPAWN; e->sel_idx = 0; e->sel_sub = -1; e->dirty = 1;
+    }
+    if (p->pressed[SDL_SCANCODE_K] && e->sel == SEL_ROAD && e->sel_idx < e->map.nroads) {   /* Strasse am Mauszeiger teilen */
+      float wx, wz; ts_ed_screen_to_world(e, p->mouse_x, p->mouse_y, &wx, &wz);
+      const ts_road *r = &e->map.roads[e->sel_idx];
+      hermite3 hc = ts_road_curve(r);
+      float bt = 0.5f, bd = 1e9f;
+      for (int s = 1; s < 64; s++) { vec3 q = hermite_eval(&hc, s / 64.0f); float d = hypotf(q.x - wx, q.z - wz); if (d < bd) { bd = d; bt = s / 64.0f; } }
+      undo_push(e);
+      if (ts_map_split_road(&e->map, e->sel_idx, bt) >= 0) { e->dirty = 1; set_status(e, "Strasse geteilt (Abzweig jetzt am Knoten anschliessen)"); }
+      else set_status(e, "Teilen hier nicht moeglich");
     }
     if (p->pressed[SDL_SCANCODE_G]) e->show_grid = !e->show_grid;
     if (p->pressed[SDL_SCANCODE_H]) e->show_help = !e->show_help;
@@ -655,7 +669,7 @@ static void draw_overlay(ts_editor *e) {
     float hh = 56;
     ui_rect(e, 0, (float)e->H - hh, (float)e->W, hh, 0, 0, 0, 0.6f);
     ui_text(e, 8, (float)e->H - hh + 4, 0.8f, 0.8f, 0.8f, "Links: waehlen/ziehen (Handle=Punkt, blau=Drehung, Flaeche=Verschieben) | Mausrad: Hoehe Y (Shift x8) | WASD/Pfeile scrollen | +/- Zoom");
-    ui_text(e, 8, (float)e->H - hh + 18, 0.8f, 0.8f, 0.8f, "Attribute: Q Typ | 1/2 3/4 Spuren | 5/6 Breite/Dichte/Groesse | 7/8 Spannung | X Richtung umkehren | V Auswahl  N Strasse (Klick-Kette, Esc Ende)  B Flaeche (3 Klicks)  T Baum  P Startpunkt  Entf loeschen  Strg+Z Undo  Strg+S speichern  Strg+N neu");
+    ui_text(e, 8, (float)e->H - hh + 18, 0.8f, 0.8f, 0.8f, "Attribute: Q Typ | 1/2 3/4 Spuren | 5/6 Breite/Dichte/Groesse | 7/8 Spannung | X Richtung umkehren | K Strasse teilen (Kreuzung) | V Auswahl  N Strasse (Klick-Kette, Esc Ende)  B Flaeche (3 Klicks)  T Baum  P Startpunkt  Entf loeschen  Strg+Z Undo  Strg+S speichern  Strg+N neu");
     ui_text(e, 8, (float)e->H - hh + 32, 0.8f, 0.8f, 0.8f, "Z/F2 Hoehenansicht (Z-Buffer)  F1 Textur  F3 Draht  F4/F5 Normalen  F6 Dither  [ ] Bits  G Raster  H Hilfe  F10 Ende");
   }
   if (e->time < e->status_time) {

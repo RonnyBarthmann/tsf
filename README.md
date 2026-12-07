@@ -22,6 +22,7 @@ Hauptziel ist Debian/Ubuntu (GNOME/KDE, X11/Wayland), der Code ist aber so porta
 - NPC-Fahrzeuge fahren „auf Schienen“ (Hermite-Pfade), bis sie berührt werden, dann simulierte Physik.
 
 **Spiel** (`src/game/`)
+- Mehrspurige Straßen (bis 3 Spuren je Richtung, Markierungen automatisch) und Kreuzungen/Einmündungen (ab 3 zusammentreffenden Straßenenden entsteht eine Kreuzungsfläche; NPCs biegen dort ab). Im Editor teilt `K` eine Straße für Einmündungen; `maps/junction.map` ist ein Beispiel.
 - Karte = Objektliste: Straßensegmente als Hermite-Spline zwischen zwei Endpunkten (X, Y, Z + Drehung), Spuren per Versatz von der Mitte, Dreiecksflächen (Wiese/Wald/Erde/Schotter, Baumdichte), Einzelbäume.
 - Menü: Tastenbelegung (je zwei Tasten pro Aktion), LKW-Konfiguration (Leistung, Gewicht, max. Drehzahl, Getriebe …), Grundeinstellungen (Backend, Auflösung, Farbtiefe …).
 - Vier Kameras: Fahrer, Rad, Vogelperspektive, FreeCam.
@@ -74,7 +75,7 @@ Alle Tasten lassen sich im Menü ändern. Im Editor zeigt `H` die Hilfe.
 
 ## Projektstand
 
-Siehe `TODO.md` und `PROGRESS.md`. Offen sind u. a. das Vulkan-Backend, Kreuzungen und mehrspurige Straßen, Kollision mit Waldbäumen sowie ein Menüeintrag für den Editor.
+Siehe `TODO.md` und `PROGRESS.md`. Offen sind u. a. das Vulkan-Backend, Kollision mit Waldbäumen sowie ein Menüeintrag für den Editor.
 
 ## Lizenz
 

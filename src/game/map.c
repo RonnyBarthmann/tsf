@@ -321,7 +321,9 @@ void ts_map_track_path(const ts_map *m, int road, int lane, ts_path_anim *out) {
   float lw = nl > 0 ? r->width / nl : TS_LANE_W;
   int rev = ts_road_lane_reverse(r, lane);
   int idx = rev ? lane - r->lanes_fwd : lane;
-  float d = lw * (idx + 0.5f);           /* Abstand von der Mitte nach rechts (in Fahrtrichtung) */
+  /* Mittellinie (Richtungstrennung) liegt bei dv (rechts positiv, Segmentrichtung); Gegenspuren liegen links davon */
+  float dv = -r->width * 0.5f + r->lanes_back * lw;
+  float d = rev ? lw * (idx + 0.5f) - dv : dv + lw * (idx + 0.5f);   /* Abstand von der Mitte nach rechts (in Fahrtrichtung der Spur) */
   vec3 p0, p1; float y0, y1;
   if (!rev) { p0 = r->p0; y0 = r->yaw0; p1 = r->p1; y1 = r->yaw1; }
   else      { p0 = r->p1; y0 = r->yaw1 + TS_PI; p1 = r->p0; y1 = r->yaw0 + TS_PI; }
@@ -339,7 +341,8 @@ int ts_map_next_track(const ts_map *m, int road, int lane, int *out_road, int *o
   int idx = rev ? lane - r->lanes_fwd : lane;
   vec3 e = rev ? r->p0 : r->p1;
   float eyaw = rev ? r->yaw0 + TS_PI : r->yaw1;
-  for (int i = 0; i < m->nroads; i++) {
+  int cr[16], cl[16], nc = 0;
+  for (int i = 0; i < m->nroads && nc < 16; i++) {
     if (i == road) continue;
     const ts_road *o = &m->roads[i];
     for (int orev = 0; orev < 2; orev++) {
@@ -347,14 +350,36 @@ int ts_map_next_track(const ts_map *m, int road, int lane, int *out_road, int *o
       float syaw = orev ? o->yaw1 + TS_PI : o->yaw0;
       if (v3_len(v3_sub(s, e)) > 1.5f) continue;
       float dy = fmodf(fabsf(syaw - eyaw), 2.0f * TS_PI); if (dy > TS_PI) dy = 2.0f * TS_PI - dy;
-      if (dy > 0.5f) continue;
+      /* an Kreuzungen sind auch Abbiegewinkel bis ~100 Grad erlaubt, sonst nur geradeaus */
+      if (dy > 1.75f) continue;
       int nf = orev ? o->lanes_back : o->lanes_fwd;
       if (nf <= 0) continue;
       int nidx = idx < nf ? idx : nf - 1;
-      *out_road = i;
-      *out_lane = orev ? o->lanes_fwd + nidx : nidx;
-      return 1;
+      cr[nc] = i; cl[nc] = orev ? o->lanes_fwd + nidx : nidx; nc++;
+      break;
     }
   }
-  return 0;
+  if (nc == 0) return 0;
+  /* Bei mehreren Abzweigen: bevorzugt geradeaus, sonst zufaellig (deterministisch aus Strasse/Spur) */
+  int pick = 0;
+  if (nc > 1) {
+    pick = (int)(((unsigned)road * 2654435761u + (unsigned)lane * 40503u) >> 7) % nc;
+  }
+  *out_road = cr[pick]; *out_lane = cl[pick];
+  return 1;
+}
+
+int ts_map_split_road(ts_map *m, int i, float t) {
+  if (i < 0 || i >= m->nroads || t < 0.05f || t > 0.95f) return -1;
+  ts_road a = m->roads[i];
+  hermite3 h = ts_road_curve(&a);
+  vec3 p = hermite_eval(&h, t);
+  vec3 tg = hermite_tangent(&h, t);
+  float yaw = atan2f(tg.x, tg.z);
+  ts_road b = a;
+  a.p1 = p; a.yaw1 = yaw;
+  b.p0 = p; b.yaw0 = yaw;
+  m->roads[i] = a;
+  m->cache_valid = 0;
+  return ts_map_add_road(m, b);
 }
