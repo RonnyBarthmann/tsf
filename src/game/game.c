@@ -235,7 +235,7 @@ static void draw_hud(ts_game *g, float fps) {
   ui_text(g, 16, 102, 1, 0.8f, 0.8f, 0.8f, "Masse %.1f t  Kamera: %s", ts_vehicle_total_mass(v) / 1000.0f, ts_cam_name(g->cam));
 
   if (g->ap_active)
-    ui_text(g, 16, 124, 2, 0.3f, 1.0f, 0.4f, "AUTOPILOT %s  Ziel %.0f km/h", g->ap.status, g->ap.v_target * 3.6f);
+    ui_text(g, 16, 124, 2, 0.3f, 1.0f, 0.4f, "AUTOPILOT%s %s  Ziel %.0f km/h", g->ap_steer_only ? " (Lenkung)" : "", g->ap.status, g->ap.v_target * 3.6f);
 
   /* Raeder: Last (Farbe) / Schlupf */
   float x0 = W - 20.0f - 18.0f * (v->nwheels / 2);
@@ -273,21 +273,27 @@ static void game_update_driving(ts_game *g, float dt) {
     in.shift_up = ts_action_pressed(g, ACT_SHIFT_UP);
     in.shift_down = ts_action_pressed(g, ACT_SHIFT_DOWN);
   }
-  /* Autopilot: Toggle (P) oder solange Halte-Taste (O) gedrueckt; manuelles Bremsen/Lenken schaltet Toggle ab */
+  /* Autopilot: Toggle (P) / Halte-Taste (O) = volle Kontrolle, Halte-Taste (I) = nur Lenkung.
+   * Manuelles Bremsen/Lenken schaltet den Toggle-Modus ab. */
+  g->ap_steer_only = 0;
   if (!free_cam) {
     int hold = ts_action_down(g, ACT_AUTOPILOT_HOLD);
+    int steer_hold = ts_action_down(g, ACT_AUTOPILOT_STEER);
     if (ts_action_pressed(g, ACT_AUTOPILOT_TOGGLE)) g->ap_on = !g->ap_on;
     if (g->ap_on && (in.brake > 0.5f || in.handbrake > 0.5f || fabsf(st_target) > 0.5f)) g->ap_on = 0;
-    int act = g->ap_on || hold;
+    int full = g->ap_on || hold;
+    int act = full || steer_hold;
     if (act && !g->ap_active) ts_ap_engage(&g->ap, &g->map, &g->veh);
     g->ap_active = act;
     if (act) {
       ts_vehicle_input ai;
-      ts_ap_update(&g->ap, &g->map, &g->veh, dt, &ai);
+      g->ap.speed_factor = g->set.ap_speed;
+      ts_ap_update(&g->ap, &g->map, &g->veh, dt, &ai, full);
+      if (!full) { g->ap_steer_only = 1; ai.throttle = in.throttle; ai.brake = in.brake; ai.handbrake = in.handbrake; ai.shift_up = in.shift_up; ai.shift_down = in.shift_down; }
       in = ai;
       g->steer_in = ai.steer;
-      ai.diff_lock = g->veh.diff_lock;
-      ts_vehicle_update(&g->veh, &ai, &g->map, dt);
+      in.diff_lock = g->veh.diff_lock;
+      ts_vehicle_update(&g->veh, &in, &g->map, dt);
       return;
     }
   } else g->ap_active = 0;

@@ -6,7 +6,7 @@
 static const char *main_items[] = {"Weiter", "LKW-Konfiguration", "Tastenbelegung", "Einstellungen", "Einstellungen speichern", "Beenden"};
 #define N_MAIN 6
 #define CFG_HEAD 2          /* Anwenden, Standardwerte */
-#define N_SET 7
+#define N_SET 8
 
 static int in_pressed(const ts_game *g, SDL_Scancode sc) { return g->plat.pressed[sc]; }
 
@@ -104,6 +104,7 @@ void ts_game_menu_update(ts_game *g, float dt) {
         case 4: g->rs.dither = !g->rs.dither; g->set.dither = g->rs.dither; break;
         case 5: g->rs.tonemap = (g->rs.tonemap + d + 3) % 3; g->set.tonemap = g->rs.tonemap; break;
         case 6: g->rs.auto_exposure = !g->rs.auto_exposure; g->set.auto_exposure = g->rs.auto_exposure; break;
+        case 7: g->set.ap_speed = fminf(1.6f, fmaxf(0.3f, floorf(g->set.ap_speed * 10.0f + 0.5f) / 10.0f + d * 0.1f)); break;
       }
       break; }
     default: break;
@@ -184,7 +185,8 @@ void ts_game_menu_draw(ts_game *g) {
       snprintf(vals[4], 64, "%s", g->rs.dither ? "an" : "aus");
       snprintf(vals[5], 64, "%s", tm[g->rs.tonemap % 3]);
       snprintf(vals[6], 64, "%s", g->rs.auto_exposure ? "an" : "aus");
-      static const char *labels[N_SET] = {"Render-Backend (Neustart)", "Fensterbreite", "Fensterhoehe", "Farbtiefe (simuliert)", "Dithering", "Tonemapping", "Auto-Belichtung"};
+      snprintf(vals[7], 64, "x%.1f", g->set.ap_speed);
+      static const char *labels[N_SET] = {"Render-Backend (Neustart)", "Fensterbreite", "Fensterhoehe", "Farbtiefe (simuliert)", "Dithering", "Tonemapping", "Auto-Belichtung", "Autopilot-Tempo (Faktor)"};
       for (int i = 0; i < N_SET; i++) {
         int sel = i == g->menu_sel;
         float ry = y + 54 + i * 24;

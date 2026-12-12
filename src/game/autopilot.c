@@ -9,7 +9,7 @@
 
 typedef struct { vec3 p; float h, s, vmax; } ap_pt;
 
-void ts_ap_init(ts_autopilot *ap) { memset(ap, 0, sizeof *ap); ap->rng = 12345u; ap->status = "aus"; }
+void ts_ap_init(ts_autopilot *ap) { memset(ap, 0, sizeof *ap); ap->rng = 12345u; ap->speed_factor = 1.0f; ap->status = "aus"; }
 void ts_ap_free(ts_autopilot *ap) { free(ap->base); free(ap->alive); free(ap->succ); free(ap->nsucc); ts_ap_init(ap); }
 
 static float rnd(ts_autopilot *ap) { ap->rng = ap->rng * 1664525u + 1013904223u; return (float)(ap->rng >> 8) / 16777216.0f; }
@@ -173,37 +173,37 @@ static int build_points(ts_autopilot *ap, const ts_map *m, ap_pt *pts, int *rout
   return n;
 }
 
-void ts_ap_update(ts_autopilot *ap, const ts_map *m, const ts_vehicle *v, float dt, ts_vehicle_input *in) {
+void ts_ap_update(ts_autopilot *ap, const ts_map *m, const ts_vehicle *v, float dt, ts_vehicle_input *in, int pedals) {
   memset(in, 0, sizeof *in);
   if (!ap->built || ap->nroads != m->nroads) build_graph(ap, m);
   const float speed = v->speed;
 
   /* Gang einlegen (Automatik: N -> D) */
-  if (v->drive_mode != 1 && fabsf(speed) < 1.0f) {
+  if (pedals && v->drive_mode != 1 && fabsf(speed) < 1.0f) {
     static int tick; tick++;
     in->shift_up = (tick % 20) == 0;
   }
   in->diff_lock = v->diff_lock;
 
   if (!ap->has_route || ap->lost_time > 1.0f) {
-    if (!acquire(ap, m, v)) { ap->status = "keine Strasse in der Naehe"; ap->throttle = 0; ap->brake = 0.6f; in->brake = ap->brake; return; }
+    if (!acquire(ap, m, v)) { ap->status = "keine Strasse in der Naehe"; ap->throttle = 0; ap->brake = 0.6f; if (pedals) in->brake = ap->brake; return; }
   }
   if (!localize(ap, m, v)) { ap->lost_time += dt; } else ap->lost_time = 0;
   extend_plan(ap, m);
 
   ap_pt pts[MAX_PTS]; int route_ends = 0;
   int n = build_points(ap, m, pts, &route_ends);
-  if (n < 2) { in->brake = 1.0f; in->handbrake = 1.0f; ap->status = "Sackgasse"; return; }
+  if (n < 2) { if (pedals) { in->brake = 1.0f; in->handbrake = 1.0f; } ap->status = "Sackgasse"; return; }
 
   /* ---- Tempoprofil: Kurven (Querbeschleunigung) und Bremsrampe rueckwaerts ---- */
   float vlim[MAX_PTS];
-  const float a_lat = 1.3f, a_brake = 1.0f;
+  const float a_lat = 1.3f, a_brake = 1.0f * fmaxf(ap->speed_factor, 1.0f);
   for (int i = 0; i < n; i++) {
     int a = i - 3 < 0 ? 0 : i - 3, b = i + 3 >= n ? n - 1 : i + 3;
     float ds = pts[b].s - pts[a].s;
     float kappa = ds > 1.0f ? fabsf(wrap_pi(pts[b].h - pts[a].h)) / ds : 0.0f;
     float vc = kappa > 1e-4f ? sqrtf(a_lat / kappa) : 99.0f;
-    vlim[i] = fminf(pts[i].vmax, fmaxf(vc, 3.5f));
+    vlim[i] = fminf(pts[i].vmax, fmaxf(vc, 3.5f)) * ap->speed_factor;
   }
   ap->dist_end = pts[n - 1].s - pts[0].s;
   if (route_ends && !ap->alive[node_of(ap, ap->plan_road[ap->nplan - 1], ap->plan_lane[ap->nplan - 1])]) vlim[n - 1] = 0.0f;  /* Sackgasse voraus */
@@ -218,6 +218,7 @@ void ts_ap_update(ts_autopilot *ap, const ts_map *m, const ts_vehicle *v, float 
 
   /* ---- Laengsregelung ---- */
   float e = vt - speed, thr = 0, brk = 0;
+  if (pedals) {
   if (vt < 0.3f) { brk = speed > 0.5f ? 0.6f : 1.0f; if (speed < 0.5f) in->handbrake = 1.0f; }
   else if (e > 0.3f) thr = ts_clampf(0.12f + 0.3f * e, 0.0f, 1.0f);
   else if (e < -0.6f) brk = ts_clampf(-e * 0.25f, 0.0f, 0.65f);
@@ -225,6 +226,7 @@ void ts_ap_update(ts_autopilot *ap, const ts_map *m, const ts_vehicle *v, float 
   ap->throttle += ts_clampf(thr - ap->throttle, -4.0f * dt, rt);
   ap->brake += ts_clampf(brk - ap->brake, -rb * 2, rb);
   in->throttle = ap->throttle; in->brake = ap->brake;
+  } else { ap->throttle = ap->brake = 0; }
 
   /* ---- Querregelung: Pure Pursuit an der Hinterachse ---- */
   vec3 fwd = veh_fwd(v);

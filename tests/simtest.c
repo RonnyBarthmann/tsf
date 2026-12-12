@@ -77,7 +77,7 @@ int main(int argc, char **argv) {
     float dist = 0, vmaxs = 0; vec3 last = v.body[0].pos; int stuck = 0;
     printf("-- Autopilot (%.0f s)\n", secs);
     for (int i = 0; i < (int)(60 * secs); i++, t += dt) {
-      ts_ap_update(&ap, &map, &v, dt, &in);
+      ts_ap_update(&ap, &map, &v, dt, &in, 1);
       ts_vehicle_update(&v, &in, &map, dt);
       vec3 p = v.body[0].pos; dist += hypotf(p.x - last.x, p.z - last.z); last = p;
       if (v.speed > vmaxs) vmaxs = v.speed;
