@@ -120,6 +120,7 @@ static const char *FS_SCENE =
 "uniform int uMode, uUnlit, uHasTex, uZHeight;\n"
 "uniform vec3 uTint, uLdir, uLcol, uLamb;\n"
 "uniform vec2 uZNF; uniform vec2 uZH;\n"
+"uniform float uFogD, uAlpha; uniform vec3 uFogC; uniform int uBlend;\n"
 "uniform sampler2D uTex;\n"
 "out vec4 oCol;\n"
 "void main(){\n"
@@ -140,7 +141,12 @@ static const char *FS_SCENE =
 "    c = vec3(0.55, 1.0, 0.65) * br;\n"
 "  } else if (uMode == 3) { c = normalize(vVN) * bs * 0.5 + 0.5; }\n"
 "  else { c = normalize(vWN) * bs * 0.5 + 0.5; }\n"
-"  oCol = vec4(c, 1.0);\n"
+"  float oa = 1.0;\n"
+"  if (uMode == 0) {\n"
+"    if (uFogD > 0.0) c = mix(c, uFogC, 1.0 - exp(-uFogD * vDist));\n"
+"    if (uBlend != 0) { oa = uAlpha; if (uHasTex != 0) oa *= texture(uTex, vUV).r; }\n"
+"  }\n"
+"  oCol = vec4(c, oa);\n"
 "}\n";
 
 static const char *VS_QUAD =
@@ -203,7 +209,7 @@ struct ts_renderer {
   float exposure; int exposure_init;
   int st_in, st_drawn;
   /* Uniform-Orte */
-  GLint s_mvp, s_mv, s_model, s_nmw, s_nmv, s_mode, s_unlit, s_hastex, s_zheight, s_tint, s_ldir, s_lcol, s_lamb, s_znf, s_zh, s_tex;
+  GLint s_mvp, s_mv, s_model, s_nmw, s_nmv, s_mode, s_unlit, s_hastex, s_zheight, s_tint, s_ldir, s_lcol, s_lamb, s_znf, s_zh, s_tex, s_fogd, s_fogc, s_alpha, s_blend;
 };
 
 #define LUM_SZ 64
@@ -291,7 +297,7 @@ static ts_renderer *gl_create(void *win, int w, int h) {
 #define U(f, n) r->f = glGetUniformLocation(p, n)
   U(s_mvp, "uMVP"); U(s_mv, "uMV"); U(s_model, "uModel"); U(s_nmw, "uNmW"); U(s_nmv, "uNmV");
   U(s_mode, "uMode"); U(s_unlit, "uUnlit"); U(s_hastex, "uHasTex"); U(s_zheight, "uZHeight");
-  U(s_tint, "uTint"); U(s_ldir, "uLdir"); U(s_lcol, "uLcol"); U(s_lamb, "uLamb"); U(s_znf, "uZNF"); U(s_zh, "uZH"); U(s_tex, "uTex");
+  U(s_tint, "uTint"); U(s_ldir, "uLdir"); U(s_lcol, "uLcol"); U(s_lamb, "uLamb"); U(s_znf, "uZNF"); U(s_zh, "uZH"); U(s_tex, "uTex"); U(s_fogd, "uFogD"); U(s_fogc, "uFogC"); U(s_alpha, "uAlpha"); U(s_blend, "uBlend");
 #undef U
   glGenVertexArrays(1, &r->vao_empty);
   make_targets(r, w, h);
@@ -457,10 +463,17 @@ static void gl_render(ts_renderer *r, const ts_scene *scene, const ts_render_set
   glUniform3f(r->s_lamb, scene->light.ambient.x, scene->light.ambient.y, scene->light.ambient.z);
   glUniform1i(r->s_tex, 0);
   glActiveTexture(GL_TEXTURE0);
+  int ortho = (M4(scene->camera.proj, 3, 3) != 0.0f);
+  glUniform1f(r->s_fogd, (hdr && !ortho) ? scene->fog_density : 0.0f);
+  glUniform3f(r->s_fogc, scene->fog_color.x, scene->fog_color.y, scene->fog_color.z);
 
+  for (int pass = 0; pass < 2; pass++) {
+  if (pass == 1) { glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA); glDepthMask(GL_FALSE); }
   for (int ii = 0; ii < scene->ninstances; ii++) {
     const ts_instance *in = &scene->instances[ii];
     if (!(in->flags & TS_INST_VISIBLE)) continue;
+    if (((in->flags & TS_INST_BLEND) != 0) != (pass == 1)) continue;
+    glUniform1i(r->s_blend, pass == 1 && hdr); glUniform1f(r->s_alpha, in->alpha);
     if (in->mesh < 0 || in->mesh >= r->nmeshes || !r->meshes[in->mesh].valid) continue;
     const gl_mesh *m = &r->meshes[in->mesh];
     mat4 model = in->transform;
@@ -491,6 +504,8 @@ static void gl_render(ts_renderer *r, const ts_scene *scene, const ts_render_set
     glBindVertexArray(m->vao);
     glDrawElements(GL_TRIANGLES, m->nidx, GL_UNSIGNED_INT, 0);
   }
+  }
+  glDisable(GL_BLEND); glDepthMask(GL_TRUE);
   glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
   glDisable(GL_DEPTH_TEST); glDisable(GL_CULL_FACE);
 

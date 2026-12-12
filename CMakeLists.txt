@@ -30,6 +30,7 @@ set(TS_SOURCES
   src/game/prefab.c
   src/game/generator.c
   src/game/autopilot.c
+  src/game/particles.c
   src/game/game.c
   src/game/game_menu.c
   src/game/game_settings.c

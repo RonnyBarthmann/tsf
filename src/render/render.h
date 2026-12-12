@@ -55,7 +55,9 @@ typedef struct {
 enum {
   TS_INST_VISIBLE   = 1 << 0,
   TS_INST_UNLIT     = 1 << 1,   /* Eigenleuchten: keine Beleuchtung */
-  TS_INST_DOUBLE_SIDED = 1 << 2 /* kein Backface-Culling */
+  TS_INST_DOUBLE_SIDED = 1 << 2, /* kein Backface-Culling */
+  TS_INST_BLEND     = 1 << 3,   /* alpha-blending (Partikel): Deckkraft = alpha * Textur.r, kein Z-Schreiben, nach allen opaken Objekten (Reihenfolge = Zeichenreihenfolge) */
+  TS_INST_NO_SHADOW = 1 << 4    /* wirft keinen Schatten (flache Bodenflaechen, Partikel) */
 };
 
 typedef struct {
@@ -66,6 +68,7 @@ typedef struct {
   uint32_t flags;
   const ts_path_anim *path;    /* NULL = statisch */
   float time_offset;
+  float alpha;                 /* nur mit TS_INST_BLEND: Deckkraft 0..1 */
 } ts_instance;
 
 typedef struct {
@@ -99,6 +102,7 @@ typedef struct {
   float exposure;          /* manueller Faktor (oder Startwert bei auto) */
   float exposure_speed;    /* Anpassungsgeschwindigkeit */
   float exposure_target;   /* Ziel-Mittelhelligkeit (nach Tonemap) */
+  int shadows;             /* 0 = aus, 1 = Schattenkarte */
   int threads;             /* Software-Renderer: Threads (0 = automatisch = CPU-Kerne) */
   int tonemap;             /* 0 = clamp, 1 = Reinhard, 2 = ACES-Naeherung */
   float zbuf_near_far[2];  /* Z-Buffer-Ansicht: Bereich (bei ortho: Hoehen min/max) */
@@ -123,6 +127,9 @@ typedef struct {
   int nui;
   ts_light light;
   ts_camera camera;
+  vec3 fog_color;    /* Nebelfarbe (HDR) */
+  float fog_density; /* exp(-d*density); 0 = kein Nebel */
+  vec3 shadow_center; float shadow_radius;  /* Schattenkarte deckt diese Kugel um shadow_center ab (nur mit settings.shadows) */
   float time;     /* Szenenzeit in s fuer Pfad-Animation */
   float dt;       /* Delta fuer Eye Adaptation */
 } ts_scene;

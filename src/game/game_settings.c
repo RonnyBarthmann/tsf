@@ -115,15 +115,15 @@ void ts_settings_defaults(ts_settings *s) {
   for (int a = 0; a < ACT_COUNT; a++) { s->keys[a][0] = ts_actions[a].def[0]; s->keys[a][1] = ts_actions[a].def[1]; }
   ts_truck_config_default(&s->truck);
   s->color_bits = 8; s->dither = 1; s->tonemap = 2; s->auto_exposure = 1;
-  s->ap_speed = 1.0f;
+  s->ap_speed = 1.0f; s->fog = 1; s->particles = 1; s->shadows = 1;
   strcpy(s->map_path, "maps/world.map");
 }
 
 int ts_settings_save(const ts_settings *s, const char *path) {
   FILE *f = fopen(path, "w");
   if (!f) return 0;
-  fprintf(f, "# TruckSim settings\nbackend %s\nwindow %d %d\nbits %d\ndither %d\ntonemap %d\nautoexposure %d\napspeed %.2f\nthreads %d\n",
-          s->backend, s->win_w, s->win_h, s->color_bits, s->dither, s->tonemap, s->auto_exposure, s->ap_speed, s->threads);
+  fprintf(f, "# TruckSim settings\nbackend %s\nwindow %d %d\nbits %d\ndither %d\ntonemap %d\nautoexposure %d\napspeed %.2f\nthreads %d\nfog %d\nparticles %d\nshadows %d\n",
+          s->backend, s->win_w, s->win_h, s->color_bits, s->dither, s->tonemap, s->auto_exposure, s->ap_speed, s->threads, s->fog, s->particles, s->shadows);
   if (s->map_path[0]) fprintf(f, "map %s\n", s->map_path);
   for (int a = 0; a < ACT_COUNT; a++) {
     const char *k0 = s->keys[a][0] ? SDL_GetScancodeName((SDL_Scancode)s->keys[a][0]) : "-";
@@ -158,6 +158,9 @@ int ts_settings_load(ts_settings *s, const char *path) {
     else if (!strcmp(key, "dither")) s->dither = atoi(rest);
     else if (!strcmp(key, "tonemap")) s->tonemap = atoi(rest);
     else if (!strcmp(key, "autoexposure")) s->auto_exposure = atoi(rest);
+    else if (!strcmp(key, "fog")) s->fog = atoi(rest);
+    else if (!strcmp(key, "particles")) s->particles = atoi(rest);
+    else if (!strcmp(key, "shadows")) s->shadows = atoi(rest);
     else if (!strcmp(key, "threads")) s->threads = atoi(rest);
     else if (!strcmp(key, "apspeed")) { s->ap_speed = (float)atof(rest); if (s->ap_speed < 0.3f) s->ap_speed = 0.3f; if (s->ap_speed > 1.6f) s->ap_speed = 1.6f; }
     else if (!strcmp(key, "map")) strncpy(s->map_path, rest, sizeof s->map_path - 1);

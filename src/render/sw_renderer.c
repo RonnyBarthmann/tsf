@@ -85,6 +85,8 @@ typedef struct draw_ctx_s {
   vec3 tint;
   const tex_t *tex;
   int ortho; float oa, ob;      /* ortho: dist = -(z - ob)/oa */
+  int blend; float alpha;       /* Alpha-Blending (Partikel) */
+  float fog_density; vec3 fog_col;
 } draw_ctx;
 
 typedef struct tri_s { uint32_t i[3]; uint32_t ctx; int32_t miny, maxy; int back; } tri_t;
@@ -262,6 +264,7 @@ static void raster_tri(const draw_ctx *c, const vtx *v0, const vtx *v1, const vt
       switch (c->mode) {
       case TS_VIEW_TEXTURED: {
         float albedo[3] = {1, 1, 1};
+        float texr = 1.0f;
         if (do_tex) {
           float u = (l0 * uw0 + l1 * uw1 + l2 * uw2) * inv;
           float v = (l0 * vw0 + l1 * vw1 + l2 * vw2) * inv;
@@ -272,6 +275,7 @@ static void raster_tri(const draw_ctx *c, const vtx *v0, const vtx *v1, const vt
           int lod = rho > 1.0f ? (int)(log2f(rho) + 0.5f) : 0;
           if (lod >= c->tex->nlevels) lod = c->tex->nlevels - 1;
           tex_sample(c->tex, lod, u, v, albedo);
+          texr = albedo[0];
         }
         float cr = (q0 * v0->col.x + q1 * v1->col.x + q2 * v2->col.x) * c->tint.x;
         float cg = (q0 * v0->col.y + q1 * v1->col.y + q2 * v2->col.y) * c->tint.y;
@@ -287,6 +291,16 @@ static void raster_tri(const draw_ctx *c, const vtx *v0, const vtx *v1, const vt
           col[0] = albedo[0] * (c->lamb.x + c->lcol.x * d);
           col[1] = albedo[1] * (c->lamb.y + c->lcol.y * d);
           col[2] = albedo[2] * (c->lamb.z + c->lcol.z * d);
+        }
+        if (c->fog_density > 0.0f && !c->ortho) {      /* exponentieller Nebel (Tiefe = 1/iw) */
+          float f = 1.0f - expf(-c->fog_density * inv);
+          col[0] += (c->fog_col.x - col[0]) * f; col[1] += (c->fog_col.y - col[1]) * f; col[2] += (c->fog_col.z - col[2]) * f;
+        }
+        if (c->blend) {
+          float a = c->alpha * texr;
+          float *d = &r->fb[idx * 3];
+          d[0] += (col[0] - d[0]) * a; d[1] += (col[1] - d[1]) * a; d[2] += (col[2] - d[2]) * a;
+          continue;                                    /* kein Z-Schreiben */
         }
         break; }
       case TS_VIEW_ZBUFFER: {
@@ -743,12 +757,15 @@ static void sw_render(ts_renderer *r, const ts_scene *scene, const ts_render_set
   const mat4 *P = &scene->camera.proj;
   c.ortho = (M4(*P, 3, 3) != 0.0f);
   c.oa = M4(*P, 2, 2); c.ob = M4(*P, 2, 3);
+  c.fog_density = s->view_mode == TS_VIEW_TEXTURED ? scene->fog_density : 0.0f; c.fog_col = scene->fog_color;
 
   double tS = SDL_GetPerformanceCounter();
   /* ---- Phase A (seriell): Vertex-Shader, Clipping, Culling -> Dreiecksliste ---- */
+  for (int pass = 0; pass < 2; pass++)       /* Pass 0: opake Objekte, Pass 1: Blend-Objekte (Partikel) */
   for (int ii = 0; ii < scene->ninstances; ii++) {
     const ts_instance *in = &scene->instances[ii];
     if (!(in->flags & TS_INST_VISIBLE)) continue;
+    if (((in->flags & TS_INST_BLEND) != 0) != (pass == 1)) continue;
     if (in->mesh < 0 || in->mesh >= r->nmeshes || !r->meshes[in->mesh].valid) continue;
     const mesh_t *m = &r->meshes[in->mesh];
 
@@ -765,6 +782,7 @@ static void sw_render(ts_renderer *r, const ts_scene *scene, const ts_render_set
     c.double_sided = (in->flags & TS_INST_DOUBLE_SIDED) != 0;
     c.unlit = (in->flags & TS_INST_UNLIT) != 0;
     c.tint = in->tint;
+    c.blend = (in->flags & TS_INST_BLEND) != 0 && s->view_mode == TS_VIEW_TEXTURED; c.alpha = in->alpha;
     c.tex = (in->texture >= 0 && in->texture < r->ntexs && r->texs[in->texture].valid) ? &r->texs[in->texture] : NULL;
 
     /* --- Instanz-Culling: AABB-Ecken gegen Frustum --- */

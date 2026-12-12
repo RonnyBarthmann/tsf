@@ -446,7 +446,7 @@ void ts_map_render_build(ts_map_render *mr, ts_map *m, const ts_backend *be, ts_
     ts_mesh_id id = mb_upload(&mb, be, rd);
     mb_free(&mb);
     push_mesh(mr, id);
-    ts_instance in = {id, mr->tex[M_GRASS], m4_identity(), v3(0.85f, 0.85f, 0.85f), TS_INST_VISIBLE, NULL, 0};
+    ts_instance in = {id, mr->tex[M_GRASS], m4_identity(), v3(0.85f, 0.85f, 0.85f), TS_INST_VISIBLE, NULL, 0, 0};
     TS_ARR_PUSH(mr->inst, mr->ninst, mr->capinst, in);
   }
 
@@ -457,7 +457,7 @@ void ts_map_render_build(ts_map_render *mr, ts_map *m, const ts_backend *be, ts_
         ts_mesh_id id = mb_upload(mb, be, rd);
         push_mesh(mr, id);
         ts_instance in = {id, k >= M_TREES ? TS_INVALID : mr->tex[k], m4_identity(), v3(1, 1, 1),
-                          TS_INST_VISIBLE | (k == M_TREES ? TS_INST_DOUBLE_SIDED : 0), NULL, 0};
+                          TS_INST_VISIBLE | (k == M_TREES ? TS_INST_DOUBLE_SIDED : 0), NULL, 0, 0};
         TS_ARR_PUSH(mr->inst, mr->ninst, mr->capinst, in);
       }
       mb_free(mb);

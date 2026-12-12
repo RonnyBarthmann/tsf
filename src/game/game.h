@@ -8,6 +8,7 @@
 #include "physics/npc.h"
 #include "game/map.h"
 #include "game/autopilot.h"
+#include "game/particles.h"
 
 /* ---------- Aktionen / Tastenbelegung ---------- */
 typedef enum {
@@ -30,6 +31,9 @@ typedef struct {
   ts_truck_config truck;
   int color_bits, dither, tonemap, auto_exposure;
   int threads;                    /* Software-Renderer: Threads (0 = auto) */
+  int fog;                        /* 0 aus, 1 leicht, 2 mittel, 3 dicht */
+  int particles;                  /* Partikel an/aus */
+  int shadows;                    /* Schattenkarte an/aus */
   float ap_speed;                 /* Autopilot-Tempofaktor (1 = Standard) */
   char map_path[256];             /* Standard: maps/world.map (Fallback: generierte Weltkarte) */
 } ts_settings;
@@ -68,6 +72,9 @@ typedef struct {
 
   /* Meshes */
   ts_mesh_id m_unit_box, m_cab, m_frame, m_trailer, m_wheel_single, m_wheel_dual, m_plate;
+  ts_mesh_id m_quad; ts_tex_id t_puff;
+  ts_particles ps;
+  vec3 cam_pos, cam_right, cam_up;     /* fuer Billboards */
   int meshes_built;
 
   /* Kamera */

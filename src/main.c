@@ -81,11 +81,11 @@ static int testscene_main(int argc, char **argv) {
   path.speed = 6.0f; path.offset = 0; path.loop = 1; path.align_to_path = 1;
 
   ts_instance inst[8]; int ni = 0;
-  inst[ni++] = (ts_instance){m_ground, tex_ground, m4_identity(), v3(1, 1, 1), TS_INST_VISIBLE, NULL, 0};
-  inst[ni++] = (ts_instance){m_box, tex_noise, m4_translate(v3(5, 0, 8)), v3(1.0f, 0.5f, 0.4f), TS_INST_VISIBLE, NULL, 0};
-  inst[ni++] = (ts_instance){m_box, tex_noise, m4_mul(m4_translate(v3(-6, 0, 12)), m4_scale(v3(2, 3, 2))), v3(0.4f, 0.6f, 1.0f), TS_INST_VISIBLE, NULL, 0};
-  inst[ni++] = (ts_instance){m_box, tex_noise, m4_mul(m4_scale(v3(1.5f, 0.5f, 3.0f)), m4_identity()), v3(0.9f, 0.9f, 0.3f), TS_INST_VISIBLE, &path, 0};
-  inst[ni++] = (ts_instance){m_wheel, TS_INVALID, m4_translate(v3(0, 0.5f, 0)), v3(1, 1, 1), TS_INST_VISIBLE, NULL, 0};
+  inst[ni++] = (ts_instance){m_ground, tex_ground, m4_identity(), v3(1, 1, 1), TS_INST_VISIBLE, NULL, 0, 0};
+  inst[ni++] = (ts_instance){m_box, tex_noise, m4_translate(v3(5, 0, 8)), v3(1.0f, 0.5f, 0.4f), TS_INST_VISIBLE, NULL, 0, 0};
+  inst[ni++] = (ts_instance){m_box, tex_noise, m4_mul(m4_translate(v3(-6, 0, 12)), m4_scale(v3(2, 3, 2))), v3(0.4f, 0.6f, 1.0f), TS_INST_VISIBLE, NULL, 0, 0};
+  inst[ni++] = (ts_instance){m_box, tex_noise, m4_mul(m4_scale(v3(1.5f, 0.5f, 3.0f)), m4_identity()), v3(0.9f, 0.9f, 0.3f), TS_INST_VISIBLE, &path, 0, 0};
+  inst[ni++] = (ts_instance){m_wheel, TS_INVALID, m4_translate(v3(0, 0.5f, 0)), v3(1, 1, 1), TS_INST_VISIBLE, NULL, 0, 0};
   int spin_idx = ni - 1;
 
   ts_map map; ts_map_init(&map);

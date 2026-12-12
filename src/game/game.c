@@ -60,6 +60,26 @@ static void build_truck_meshes(ts_game *g) {
   mb_box(&mb, v3(0, 0, 0), v3(0.5f, 0.5f, 0.5f), v3(1, 1, 1), 1.0f);
   g->m_unit_box = mb_upload(&mb, g->be, g->rd); mb_clear(&mb);
 
+  /* Partikel: Billboard-Quad + weiche Puff-Textur (Deckkraft = Rotkanal) */
+  {
+    vec3 nz = v3(0, 0, 1), w1 = v3(1, 1, 1);
+    uint32_t a = mb_vertex(&mb, v3(-0.5f, -0.5f, 0), nz, (vec2){0, 1}, w1), b = mb_vertex(&mb, v3(0.5f, -0.5f, 0), nz, (vec2){1, 1}, w1);
+    uint32_t c = mb_vertex(&mb, v3(0.5f, 0.5f, 0), nz, (vec2){1, 0}, w1), d = mb_vertex(&mb, v3(-0.5f, 0.5f, 0), nz, (vec2){0, 0}, w1);
+    mb_quad(&mb, a, b, c, d);
+    g->m_quad = mb_upload(&mb, g->be, g->rd); mb_clear(&mb);
+    enum { PS = 64 };
+    static float puff[PS * PS * 3];
+    for (int y = 0; y < PS; y++) for (int x = 0; x < PS; x++) {
+      float dx = (x + 0.5f) / PS * 2 - 1, dy = (y + 0.5f) / PS * 2 - 1, r2 = dx * dx + dy * dy;
+      float f = r2 >= 1 ? 0 : (1 - r2) * (1 - r2);
+      float n = 0.8f + 0.2f * sinf(dx * 7.1f + dy * 3.3f) * cosf(dy * 6.3f - dx * 2.1f);
+      f *= n;
+      float *px = &puff[(y * PS + x) * 3]; px[0] = px[1] = px[2] = f;
+    }
+    ts_texture_desc td = {PS, PS, puff};
+    g->t_puff = g->be->texture_create(g->rd, &td);
+  }
+
   /* Fahrerhaus + Stossfaenger */
   float cab_front = c->front_axle_z + 0.8f, cab_len = 2.3f;
   mb_box(&mb, v3(0, gnd + 1.0f + 1.3f, cab_front - cab_len * 0.5f), v3(1.25f, 1.3f, cab_len * 0.5f), v3(0.04f, 0.16f, 0.5f), 1.0f);
@@ -131,6 +151,7 @@ void ts_game_respawn(ts_game *g) {
   spawn_npcs(g);
   g->cb.w = &g->npcs; g->cb.m = &g->map; g->cb.v = &g->veh;
   g->ap_on = 0; g->ap_active = 0;
+  ts_particles_clear(&g->ps);
   g->veh.collide_cb = ts_npc_player_callback; g->veh.collide_user = &g->cb;
   if (g->cam_wheel >= g->veh.nwheels) g->cam_wheel = 0;
 }
@@ -181,7 +202,7 @@ static cam_t compute_camera(ts_game *g) {
 /* ---------------- Instanzen ---------------- */
 
 static void push_inst(ts_game *g, ts_mesh_id m, mat4 t, vec3 tint, uint32_t flags) {
-  ts_instance in = {m, TS_INVALID, t, tint, TS_INST_VISIBLE | flags, NULL, 0};
+  ts_instance in = {m, TS_INVALID, t, tint, TS_INST_VISIBLE | flags, NULL, 0, 0};
   TS_ARR_PUSH(g->inst, g->ninst, g->capinst, in);
 }
 
@@ -209,6 +230,12 @@ static void build_instances(ts_game *g) {
     mat4 cabin = m4_mul(n->matrix, m4_mul(m4_translate(v3(0, 0.25f * s.y, -0.05f * s.z)), m4_scale(v3(0.92f * s.x, 0.5f * s.y, 0.55f * s.z))));
     push_inst(g, g->m_unit_box, body, n->color, 0);
     push_inst(g, g->m_unit_box, cabin, v3_scale(n->color, 0.5f), 0);
+  }
+  /* Partikel (Blend-Instanzen, hinten -> vorn sortiert) */
+  if (g->set.particles) {
+    ts_instance tmp[TS_MAX_PARTICLES];
+    int n = ts_particles_build(&g->ps, g->cam_pos, g->cam_right, g->cam_up, g->m_quad, g->t_puff, tmp, TS_MAX_PARTICLES);
+    for (int i = 0; i < n; i++) TS_ARR_PUSH(g->inst, g->ninst, g->capinst, tmp[i]);
   }
 }
 
@@ -252,8 +279,8 @@ static void draw_hud(ts_game *g, float fps) {
   static const char *vm[TS_VIEW_COUNT] = {"Textur", "Z-Buffer", "Wireframe", "Normalen(View)", "Normalen(Welt)"};
   int tin = 0, tdr = 0; float ex = 0;
   g->be->stats(g->rd, &tin, &tdr, &ex);
-  ui_text(g, 8, H - 40, 1, 1, 1, 0.6f, "%s | %.0f fps | Ansicht: %s | %d bit%s | Belichtung %.2f%s | Dreiecke %d/%d | NPCs %d",
-          g->be->name, fps, vm[g->rs.view_mode], g->rs.color_bits, g->rs.dither ? "+Dither" : "", ex, g->rs.auto_exposure ? "(auto)" : "(manuell)", tdr, tin, g->npcs.n);
+  ui_text(g, 8, H - 40, 1, 1, 1, 0.6f, "%s | %.0f fps | Ansicht: %s | %d bit%s | Belichtung %.2f%s | Dreiecke %d/%d | NPCs %d | Partikel %d",
+          g->be->name, fps, vm[g->rs.view_mode], g->rs.color_bits, g->rs.dither ? "+Dither" : "", ex, g->rs.auto_exposure ? "(auto)" : "(manuell)", tdr, tin, g->npcs.n, g->ps.count);
   ui_text(g, 8, H - 26, 1, 0.85f, 0.85f, 0.85f, "%s", "WASD fahren | E/Q schalten (R-N-D) | Space Handbremse | X Sperre | C Kamera | V Rad | R Reset | ESC Menue | F1-F8 Render-Debug");
   if (g->status_time > 0) ui_text(g, W * 0.5f - 150, 60, 2, 1, 1, 0.4f, "%s", g->status);
 }
@@ -361,12 +388,14 @@ int ts_game_main(int argc, char **argv) {
   ts_settings_defaults(&g->set);
   ts_settings_load(&g->set, g->settings_path);
   int max_frames = 0; const char *shot = NULL;
-  float cam_opt[5]; int have_cam = 0, opt_cam = -1, opt_view = -1, opt_page = 0;
+  float cam_opt[5]; int have_cam = 0, opt_cam = -1, opt_view = -1, opt_page = 0, opt_ap = 0;
   for (int i = 1; i < argc; i++) {
     if (!strcmp(argv[i], "--backend") && i + 1 < argc) strncpy(g->set.backend, argv[++i], sizeof g->set.backend - 1);
     else if (!strcmp(argv[i], "--frames") && i + 1 < argc) max_frames = atoi(argv[++i]);
     else if (!strcmp(argv[i], "--shot") && i + 1 < argc) shot = argv[++i];
     else if (!strcmp(argv[i], "--threads") && i + 1 < argc) g->set.threads = atoi(argv[++i]);
+    else if (!strcmp(argv[i], "--autopilot")) opt_ap = 1;
+    else if (!strcmp(argv[i], "--fog") && i + 1 < argc) g->set.fog = atoi(argv[++i]);
     else if (!strcmp(argv[i], "--demo")) strcpy(g->set.map_path, "demo");
     else if (!strcmp(argv[i], "--map") && i + 1 < argc) strncpy(g->set.map_path, argv[++i], sizeof g->set.map_path - 1);
     else if (!strcmp(argv[i], "--view") && i + 1 < argc) opt_view = atoi(argv[++i]);
@@ -397,6 +426,7 @@ int ts_game_main(int argc, char **argv) {
   if (have_cam) { g->cam = CAM_FREE; g->free_pos = v3(cam_opt[0], cam_opt[1], cam_opt[2]); g->free_yaw = cam_opt[3]; g->free_pitch = cam_opt[4]; }
   else if (g->cam == CAM_FREE) { g->free_pos = v3_add(g->map.spawn_pos, v3(0, 8, -20)); }
 
+  if (opt_ap) g->ap_on = 1;
   if (opt_page > 0) g->page = (ts_menu_page)opt_page;
   double bench_ms = 0; int bench_n = 0;
   double t_prev = platform_time(); int frames = 0; float fps = 60;
@@ -419,6 +449,7 @@ int ts_game_main(int argc, char **argv) {
       game_render_hotkeys(g, dt);
       game_update_camera_input(g, dt);
       game_update_driving(g, dt);
+      if (g->set.particles) ts_particles_update(&g->ps, &g->veh, dt);
     } else {
       ts_game_menu_update(g, dt);
     }
@@ -429,10 +460,15 @@ int ts_game_main(int argc, char **argv) {
     sc.camera.znear = 0.1f; sc.camera.zfar = 1500.0f;
     sc.camera.proj = m4_perspective((g->cam == CAM_DRIVER ? 70.0f : g->fov) * TS_DEG2RAD, aspect, sc.camera.znear, sc.camera.zfar);
     sc.camera.pos = cm.eye;
+    g->cam_pos = cm.eye;
+    { vec3 f = v3_norm(v3_sub(cm.target, cm.eye)); g->cam_right = v3_norm(v3_cross(cm.up, f)); g->cam_right = v3_neg(g->cam_right); g->cam_up = v3_cross(g->cam_right, f); }
     sc.light.dir = v3_norm(v3(0.4f, 0.8f, 0.3f));
     sc.light.color = v3(3.0f, 2.8f, 2.4f);
     sc.light.ambient = v3(0.5f, 0.6f, 0.8f);
     sc.light.sky_color = v3(1.5f, 2.2f, 3.5f);
+    { static const float fog_d[4] = {0.0f, 0.0015f, 0.004f, 0.012f};
+      sc.fog_density = fog_d[g->set.fog < 0 ? 0 : (g->set.fog > 3 ? 3 : g->set.fog)]; sc.fog_color = sc.light.sky_color;
+      sc.shadow_center = g->veh.body[0].pos; sc.shadow_radius = 70.0f; g->rs.shadows = g->set.shadows; }
     build_instances(g);
     sc.instances = g->inst; sc.ninstances = g->ninst;
     sc.time = (float)g->time_total; sc.dt = dt;
