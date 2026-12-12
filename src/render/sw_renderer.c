@@ -70,6 +70,8 @@ struct ts_renderer {
   uint32_t *bin_idx; size_t cap_bin; uint32_t *bin_start; int cap_bands;
 
   ts_pool *pool; int nthreads_req;
+  float *sm; int smS;          /* Schattenkarte: max. Licht-Tiefe je Texel */
+  struct stri_s *stris; size_t nstris, capstris; uint32_t *sbin_idx; size_t cap_sbin; uint32_t sbin_start[258];
 
   float exposure; int exposure_init;
   int st_in, st_drawn;
@@ -87,6 +89,7 @@ typedef struct draw_ctx_s {
   int ortho; float oa, ob;      /* ortho: dist = -(z - ob)/oa */
   int blend; float alpha;       /* Alpha-Blending (Partikel) */
   float fog_density; vec3 fog_col;
+  int shadow; vec3 sc, slr, slu, sld; float sR, sk; int sS; const float *sm;   /* Schattenkarte */
 } draw_ctx;
 
 typedef struct tri_s { uint32_t i[3]; uint32_t ctx; int32_t miny, maxy; int back; } tri_t;
@@ -202,6 +205,29 @@ static int clip_polygon(vtx *poly, int n) {
 /* Rasterizer + Pixel-Shader                                              */
 /* ====================================================================== */
 
+/* Schattenfaktor 0 (im Schatten) .. 1 (beleuchtet): bilineare 2x2-PCF auf der Schattenkarte */
+static inline float shadow_factor(const draw_ctx *c, float wx, float wy, float wz) {
+  float dx = wx - c->sc.x, dy = wy - c->sc.y, dz = wz - c->sc.z;
+  float lx = dx * c->slr.x + dy * c->slr.y + dz * c->slr.z;
+  float ly = dx * c->slu.x + dy * c->slu.y + dz * c->slu.z;
+  float ld = dx * c->sld.x + dy * c->sld.y + dz * c->sld.z;
+  float m = fmaxf(fabsf(lx), fabsf(ly)) / c->sR;
+  if (m >= 1.0f) return 1.0f;
+  float fx = (lx + c->sR) * c->sk - 0.5f, fy = (ly + c->sR) * c->sk - 0.5f;
+  int ix = (int)floorf(fx), iy = (int)floorf(fy);
+  float ax = fx - ix, ay = fy - iy;
+  int S = c->sS;
+  float acc = 0;
+  for (int j = 0; j < 2; j++) for (int i = 0; i < 2; i++) {
+    int x = ix + i, y = iy + j;
+    if (x < 0 || y < 0 || x >= S || y >= S) { acc += (i ? ax : 1 - ax) * (j ? ay : 1 - ay); continue; }
+    float lit = (ld >= c->sm[(size_t)y * S + x] - 0.05f) ? 1.0f : 0.0f;
+    acc += lit * (i ? ax : 1 - ax) * (j ? ay : 1 - ay);
+  }
+  float fade = ts_clampf((m - 0.8f) / 0.2f, 0.0f, 1.0f);       /* weicher Rand der Schattenkarte */
+  return acc + (1.0f - acc) * fade;
+}
+
 static void raster_tri(const draw_ctx *c, const vtx *v0, const vtx *v1, const vtx *v2,
                        const scr_t *s0, const scr_t *s1, const scr_t *s2, int back, int ylo, int yhi) {
   ts_renderer *r = c->r;
@@ -288,6 +314,13 @@ static void raster_tri(const draw_ctx *c, const vtx *v0, const vtx *v1, const vt
                       q0 * v0->wn.z + q1 * v1->wn.z + q2 * v2->wn.z);
           n = v3_scale(v3_norm(n), bsign);
           float d = v3_dot(n, c->ldir); if (d < 0) d = 0;
+          if (c->shadow && d > 0.0f) {
+            float off = 0.06f + 0.12f * (1.0f - d);       /* Normal-Offset gegen Akne */
+            float wx = q0 * v0->wpos.x + q1 * v1->wpos.x + q2 * v2->wpos.x + n.x * off;
+            float wy = q0 * v0->wpos.y + q1 * v1->wpos.y + q2 * v2->wpos.y + n.y * off;
+            float wz = q0 * v0->wpos.z + q1 * v1->wpos.z + q2 * v2->wpos.z + n.z * off;
+            d *= shadow_factor(c, wx, wy, wz);
+          }
           col[0] = albedo[0] * (c->lamb.x + c->lcol.x * d);
           col[1] = albedo[1] * (c->lamb.y + c->lcol.y * d);
           col[2] = albedo[2] * (c->lamb.z + c->lcol.z * d);
@@ -358,6 +391,114 @@ static void draw_line(const draw_ctx *c, const scr_t *a, const scr_t *b) {
     r->depth[idx] = z;
     r->fb[idx * 3 + 0] = 0.55f * br; r->fb[idx * 3 + 1] = 1.0f * br; r->fb[idx * 3 + 2] = 0.65f * br;
   }
+}
+
+/* ====================================================================== */
+/* Schattenkarte (orthographisch aus Lichtrichtung, Tiefe = Abstand zur Lichtebene) */
+/* ====================================================================== */
+
+static size_t arena_alloc(ts_renderer *r, size_t n);
+typedef struct stri_s { float x[3], y[3], z[3]; int miny, maxy; } stri_t;
+typedef struct { ts_renderer *r; int S, nb; } sm_job;
+
+static void sm_raster_band(void *ud, int job, int worker) {
+  (void)worker;
+  sm_job *sj = (sm_job *)ud; ts_renderer *r = sj->r; int S = sj->S;
+  int y0 = job * BAND_H, y1 = y0 + BAND_H; if (y1 > S) y1 = S;
+  for (size_t i = (size_t)y0 * S; i < (size_t)y1 * S; i++) r->sm[i] = -1e9f;
+  for (uint32_t k = r->sbin_start[job]; k < r->sbin_start[job + 1]; k++) {
+    const stri_t *t = &r->stris[r->sbin_idx[k]];
+    float det = (t->x[1] - t->x[0]) * (t->y[2] - t->y[0]) - (t->x[2] - t->x[0]) * (t->y[1] - t->y[0]);
+    if (fabsf(det) < 1e-9f) continue;
+    float idet = 1.0f / det;
+    int minx = (int)floorf(fminf(t->x[0], fminf(t->x[1], t->x[2])));
+    int maxx = (int)ceilf(fmaxf(t->x[0], fmaxf(t->x[1], t->x[2])));
+    if (minx < 0) minx = 0;
+    if (maxx > S - 1) maxx = S - 1;
+    int miny = t->miny < y0 ? y0 : t->miny, maxy = t->maxy > y1 - 1 ? y1 - 1 : t->maxy;
+    for (int y = miny; y <= maxy; y++) {
+      float py = y + 0.5f;
+      for (int x = minx; x <= maxx; x++) {
+        float px = x + 0.5f;
+        float l1 = ((px - t->x[0]) * (t->y[2] - t->y[0]) - (py - t->y[0]) * (t->x[2] - t->x[0])) * idet;
+        float l2 = ((py - t->y[0]) * (t->x[1] - t->x[0]) - (px - t->x[0]) * (t->y[1] - t->y[0])) * idet;
+        float l0 = 1.0f - l1 - l2;
+        if (l0 < -1e-4f || l1 < -1e-4f || l2 < -1e-4f) continue;
+        float z = l0 * t->z[0] + l1 * t->z[1] + l2 * t->z[2];
+        float *dst = &r->sm[(size_t)y * S + x];
+        if (z > *dst) *dst = z;
+      }
+    }
+  }
+}
+
+/* Berechnet die Schattenkarte; fuellt die Schatten-Felder von *c. Rueckgabe 1 = aktiv. */
+static int shadow_pass(ts_renderer *r, const ts_scene *scene, draw_ctx *c) {
+  const int S = 1024;
+  if (r->smS != S) { free(r->sm); r->sm = ts_xmalloc((size_t)S * S * sizeof(float)); r->smS = S; }
+  float R = scene->shadow_radius;
+  vec3 L = v3_norm(scene->light.dir);
+  vec3 up = fabsf(L.y) > 0.95f ? v3(1, 0, 0) : v3(0, 1, 0);
+  vec3 Lr = v3_norm(v3_cross(up, L)), Lu = v3_cross(L, Lr);
+  float k = S / (2.0f * R), texel = 1.0f / k;
+  /* Mittelpunkt auf das Texelraster einrasten (kein Flimmern beim Fahren) */
+  vec3 cen = scene->shadow_center;
+  float cx = floorf(v3_dot(cen, Lr) / texel) * texel, cy = floorf(v3_dot(cen, Lu) / texel) * texel, cz = v3_dot(cen, L);
+  cen = v3_add(v3_add(v3_scale(Lr, cx), v3_scale(Lu, cy)), v3_scale(L, cz));
+  r->nstris = 0;
+  for (int ii = 0; ii < scene->ninstances; ii++) {
+    const ts_instance *in = &scene->instances[ii];
+    if (!(in->flags & TS_INST_VISIBLE) || (in->flags & (TS_INST_UNLIT | TS_INST_BLEND | TS_INST_NO_SHADOW))) continue;
+    if (in->mesh < 0 || in->mesh >= r->nmeshes || !r->meshes[in->mesh].valid) continue;
+    const mesh_t *m = &r->meshes[in->mesh];
+    mat4 model = in->transform;
+    if (in->path) model = m4_mul(ts_path_eval(in->path, scene->time + in->time_offset), model);
+    /* AABB in Lichtraum gegen die Karte */
+    float bx0 = 1e9f, bx1 = -1e9f, by0 = 1e9f, by1 = -1e9f;
+    for (int q = 0; q < 8; q++) {
+      vec3 cr = v3((q & 1) ? m->bmax.x : m->bmin.x, (q & 2) ? m->bmax.y : m->bmin.y, (q & 4) ? m->bmax.z : m->bmin.z);
+      vec3 d = v3_sub(m4_point(model, cr), cen);
+      float lx = v3_dot(d, Lr), ly = v3_dot(d, Lu);
+      bx0 = fminf(bx0, lx); bx1 = fmaxf(bx1, lx); by0 = fminf(by0, ly); by1 = fmaxf(by1, ly);
+    }
+    if (bx1 < -R || bx0 > R || by1 < -R || by0 > R) continue;
+    size_t base = arena_alloc(r, m->nverts);     /* Arena als Zwischenspeicher fuer Licht-Koordinaten (x,y in clip.x/.y, z in clip.z) */
+    for (uint32_t v = 0; v < m->nverts; v++) {
+      vec3 d = v3_sub(m4_point(model, m->verts[v].pos), cen);
+      vtx *o = &r->ar_v[base + v];
+      o->clip.x = (v3_dot(d, Lr) + R) * k; o->clip.y = (v3_dot(d, Lu) + R) * k; o->clip.z = v3_dot(d, L);
+    }
+    for (uint32_t t = 0; t + 2 < m->nidx; t += 3) {
+      uint32_t i0 = m->idx[t], i1 = m->idx[t + 1], i2 = m->idx[t + 2];
+      if (i0 >= m->nverts || i1 >= m->nverts || i2 >= m->nverts) continue;
+      const vtx *a = &r->ar_v[base + i0], *b = &r->ar_v[base + i1], *d = &r->ar_v[base + i2];
+      float miny = fminf(a->clip.y, fminf(b->clip.y, d->clip.y)), maxy = fmaxf(a->clip.y, fmaxf(b->clip.y, d->clip.y));
+      float minx = fminf(a->clip.x, fminf(b->clip.x, d->clip.x)), maxx = fmaxf(a->clip.x, fmaxf(b->clip.x, d->clip.x));
+      if (maxy < 0 || miny >= S || maxx < 0 || minx >= S) continue;
+      if (r->nstris == r->capstris) { r->capstris = r->capstris ? r->capstris * 2 : 16384; r->stris = ts_xrealloc(r->stris, r->capstris * sizeof(stri_t)); }
+      stri_t *o = &r->stris[r->nstris++];
+      o->x[0] = a->clip.x; o->y[0] = a->clip.y; o->z[0] = a->clip.z;
+      o->x[1] = b->clip.x; o->y[1] = b->clip.y; o->z[1] = b->clip.z;
+      o->x[2] = d->clip.x; o->y[2] = d->clip.y; o->z[2] = d->clip.z;
+      o->miny = (int)floorf(fmaxf(miny, 0)); o->maxy = (int)ceilf(fminf(maxy, (float)S - 1));
+    }
+    r->ar_n = base;                              /* Arena wieder freigeben */
+  }
+  /* nach Zeilenbaendern einsortieren */
+  const int nb = S / BAND_H;
+  memset(r->sbin_start, 0, sizeof r->sbin_start);
+  size_t total = 0;
+  for (size_t i = 0; i < r->nstris; i++) { int b0 = r->stris[i].miny / BAND_H, b1 = r->stris[i].maxy / BAND_H; for (int b = b0; b <= b1; b++) r->sbin_start[b + 1]++; total += (size_t)(b1 - b0 + 1); }
+  for (int b = 0; b < nb; b++) r->sbin_start[b + 1] += r->sbin_start[b];
+  if (total > r->cap_sbin) { r->cap_sbin = total * 2 + 1024; r->sbin_idx = ts_xrealloc(r->sbin_idx, r->cap_sbin * sizeof(uint32_t)); }
+  uint32_t fill[258];
+  for (int b = 0; b < nb; b++) fill[b] = r->sbin_start[b];
+  for (size_t i = 0; i < r->nstris; i++) { int b0 = r->stris[i].miny / BAND_H, b1 = r->stris[i].maxy / BAND_H; for (int b = b0; b <= b1; b++) r->sbin_idx[fill[b]++] = (uint32_t)i; }
+  sm_job sj = {r, S, nb};
+  ts_pool_run(r->pool, nb, sm_raster_band, &sj);
+
+  c->shadow = 1; c->sc = cen; c->slr = Lr; c->slu = Lu; c->sld = L; c->sR = R; c->sk = k; c->sS = S; c->sm = r->sm;
+  return 1;
 }
 
 /* Arena: Platz fuer n weitere Vertices (Index des ersten zurueckgeben) */
@@ -758,6 +899,7 @@ static void sw_render(ts_renderer *r, const ts_scene *scene, const ts_render_set
   c.ortho = (M4(*P, 3, 3) != 0.0f);
   c.oa = M4(*P, 2, 2); c.ob = M4(*P, 2, 3);
   c.fog_density = s->view_mode == TS_VIEW_TEXTURED ? scene->fog_density : 0.0f; c.fog_col = scene->fog_color;
+  if (s->shadows && s->view_mode == TS_VIEW_TEXTURED && scene->shadow_radius > 1.0f && !c.ortho) shadow_pass(r, scene, &c);
 
   double tS = SDL_GetPerformanceCounter();
   /* ---- Phase A (seriell): Vertex-Shader, Clipping, Culling -> Dreiecksliste ---- */

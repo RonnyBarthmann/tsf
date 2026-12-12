@@ -115,7 +115,7 @@ void ts_settings_defaults(ts_settings *s) {
   for (int a = 0; a < ACT_COUNT; a++) { s->keys[a][0] = ts_actions[a].def[0]; s->keys[a][1] = ts_actions[a].def[1]; }
   ts_truck_config_default(&s->truck);
   s->color_bits = 8; s->dither = 1; s->tonemap = 2; s->auto_exposure = 1;
-  s->ap_speed = 1.0f; s->fog = 1; s->particles = 1; s->shadows = 1;
+  s->ap_speed = 1.0f; s->fog = 1; s->particles = 1; s->shadows = 0;
   strcpy(s->map_path, "maps/world.map");
 }
 

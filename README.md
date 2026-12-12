@@ -84,6 +84,13 @@ Siehe `TODO.md` und `PROGRESS.md`. Offen sind u. a. das Vulkan-Backend, Kollisio
 
 GNU General Public License, Version 3 oder neuer (siehe `LICENSE`).
 
+### Renderer-Optionen
+
+- Der Software-Renderer rastert parallel (Zeilenbaender, Thread-Pool); Anzahl via `--threads N` oder Menue (0 = alle Kerne).
+- Nebel (`--fog 0..3`), Schatten (`--shadows 0|1`, Schattenkarte um den Truck; im SW-Renderer teuer, daher Standard aus) und Partikel (`--particles 0|1`: Reifenqualm, Staub, Auspuff) sind auch im Einstellungsmenue schaltbar und funktionieren in SW und OpenGL.
+- Autopilot-Tempo (Faktor) im Einstellungsmenue; `I` = Autopilot lenkt nur, Gas/Bremse bleiben manuell.
+- Standardkarte: `maps/world.map`.
+
 ### Autopilot
 
 `P` schaltet den Autopilot um, `O` aktiviert ihn nur solange die Taste gehalten wird (beide umbelegbar). Er folgt der Fahrspur, faehrt auf Geraden schnell, bremst vor Kurven und waehlt an Abzweigen nur Wege ohne Sackgasse. Manuelles Bremsen/Lenken schaltet den Toggle-Modus ab.

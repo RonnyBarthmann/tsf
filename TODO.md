@@ -72,7 +72,10 @@ dann beim ersten offenen Punkt fortfahren.
 ## Hinweis
 Mathe liegt komplett in src/core/tsmath.h (vec/mat4/quat/Hermite), Hilfen in src/core/util.[ch].
 Renderer-Interface: src/render/render.[ch]. Software-Backend kommt als EIN File src/render/sw_renderer.c.
-- Offen im Renderer (spaeter): Multithreading des Rasterizers, Nebel, Schatten (optional), Partikel.
+- [x] Multithreading des SW-Rasterizers (core/threadpool, Dreiecksliste + Zeilenbaender, parallele Post-Pipeline; --threads N, Menue)
+- [x] Nebel (exponentiell, SW + GL; Menue/--fog 0..3)
+- [x] Schatten (Schattenkarte um den Truck, SW 1024^2 / GL 2048^2 mit HW-PCF; Menue/--shadows 0|1, Standard aus)
+- [x] Partikel (Alpha-Blend-Instanzen: Reifenqualm bei Schlupf, Staub abseits Asphalt, Auspuff; --particles 0|1)
 - Screenshot-Test: SDL_VIDEODRIVER=dummy ./build/trucksim --frames 30 --view N --bits N --shot x.ppm
 - Map: Dateien src/game/map.[ch], map_mesh.c; Demo: ./build/trucksim --demo (maps/demo.map via --save-demo). Tracks: ts_map_track_path/ts_map_next_track (NPC-Spawning kommt in Phase 6).
 - Polish offen: Fahrbahnmarkierung nur fuer 1+1 Spuren; Kreuzungen/Mehrspur; Baum-Kollision; Spatial-Grid fuer ts_map_query (aktuell linear).

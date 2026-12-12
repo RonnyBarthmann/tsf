@@ -395,6 +395,8 @@ int ts_game_main(int argc, char **argv) {
     else if (!strcmp(argv[i], "--shot") && i + 1 < argc) shot = argv[++i];
     else if (!strcmp(argv[i], "--threads") && i + 1 < argc) g->set.threads = atoi(argv[++i]);
     else if (!strcmp(argv[i], "--autopilot")) opt_ap = 1;
+    else if (!strcmp(argv[i], "--shadows") && i + 1 < argc) g->set.shadows = atoi(argv[++i]);
+    else if (!strcmp(argv[i], "--particles") && i + 1 < argc) g->set.particles = atoi(argv[++i]);
     else if (!strcmp(argv[i], "--fog") && i + 1 < argc) g->set.fog = atoi(argv[++i]);
     else if (!strcmp(argv[i], "--demo")) strcpy(g->set.map_path, "demo");
     else if (!strcmp(argv[i], "--map") && i + 1 < argc) strncpy(g->set.map_path, argv[++i], sizeof g->set.map_path - 1);

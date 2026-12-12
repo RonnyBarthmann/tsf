@@ -101,7 +101,7 @@ static int testscene_main(int argc, char **argv) {
   if (opt_view >= 0 && opt_view < TS_VIEW_COUNT) set.view_mode = (ts_view_mode)opt_view;
   if (opt_bits >= 1 && opt_bits <= 8) set.color_bits = opt_bits;
 
-  ts_scene sc;
+  ts_scene sc; memset(&sc, 0, sizeof sc);
   memset(&sc, 0, sizeof sc);
   sc.light.dir = v3_norm(v3(0.4f, 0.8f, 0.3f));
   sc.light.color = v3(3.0f, 2.8f, 2.4f);

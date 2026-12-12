@@ -121,6 +121,7 @@ static const char *FS_SCENE =
 "uniform vec3 uTint, uLdir, uLcol, uLamb;\n"
 "uniform vec2 uZNF; uniform vec2 uZH;\n"
 "uniform float uFogD, uAlpha; uniform vec3 uFogC; uniform int uBlend;\n"
+"uniform int uShadowOn; uniform mat4 uLightVP; uniform sampler2DShadow uShadow;\n"
 "uniform sampler2D uTex;\n"
 "out vec4 oCol;\n"
 "void main(){\n"
@@ -130,7 +131,19 @@ static const char *FS_SCENE =
 "    vec3 alb = vCol * uTint;\n"
 "    if (uHasTex != 0) alb *= texture(uTex, vUV).rgb;\n"
 "    if (uUnlit != 0) c = alb;\n"
-"    else { vec3 n = normalize(vWN) * bs; float d = max(dot(n, uLdir), 0.0); c = alb * (uLamb + uLcol * d); }\n"
+"    else {\n"
+"      vec3 n = normalize(vWN) * bs; float d = max(dot(n, uLdir), 0.0);\n"
+"      if (uShadowOn != 0 && d > 0.0) {\n"
+"        vec4 sp = uLightVP * vec4(vWP + n * (0.06 + 0.12 * (1.0 - d)), 1.0);\n"
+"        vec3 sc = sp.xyz * 0.5 + 0.5;\n"
+"        float m = max(abs(sp.x), abs(sp.y));\n"
+"        if (m < 1.0) {\n"
+"          float sh = texture(uShadow, vec3(sc.xy, sc.z - 0.0002));\n"
+"          d *= mix(sh, 1.0, clamp((m - 0.8) / 0.2, 0.0, 1.0));\n"
+"        }\n"
+"      }\n"
+"      c = alb * (uLamb + uLcol * d);\n"
+"    }\n"
 "  } else if (uMode == 1) {\n"
 "    float v;\n"
 "    if (uZHeight != 0) v = (vWP.y - uZH.x) / (uZH.y - uZH.x);\n"
@@ -148,6 +161,13 @@ static const char *FS_SCENE =
 "  }\n"
 "  oCol = vec4(c, oa);\n"
 "}\n";
+
+static const char *VS_SHADOW =
+"#version 330 core\n"
+"layout(location=0) in vec3 aPos; uniform mat4 uMVP;\n"
+"void main(){ gl_Position = uMVP * vec4(aPos, 1.0); }\n";
+static const char *FS_SHADOW =
+"#version 330 core\nvoid main(){}\n";
 
 static const char *VS_QUAD =
 "#version 330 core\n"
@@ -197,7 +217,8 @@ typedef struct { float x, y, u, v, r, g, b, a; } ui_vert;
 struct ts_renderer {
   SDL_Window *win; SDL_GLContext ctx;
   int W, H;
-  GLuint prog_scene, prog_lum, prog_post, prog_ui;
+  GLuint prog_scene, prog_lum, prog_post, prog_ui, prog_shadow;
+  GLuint sm_tex, sm_fbo; GLint sh_mvp, s_shon, s_lvp, s_shadow;
   GLuint vao_empty;
   GLuint hdr_tex, depth_rb, hdr_fbo;
   GLuint lum_tex, lum_fbo;
@@ -213,6 +234,7 @@ struct ts_renderer {
 };
 
 #define LUM_SZ 64
+#define SM_SZ 2048
 
 static GLuint compile(GLenum type, const char *src) {
   GLuint s = glCreateShader(type);
@@ -292,14 +314,31 @@ static ts_renderer *gl_create(void *win, int w, int h) {
   r->prog_lum = make_prog(VS_QUAD, FS_LUM);
   r->prog_post = make_prog(VS_QUAD, FS_POST);
   r->prog_ui = make_prog(VS_UI, FS_UI);
-  if (!r->prog_scene || !r->prog_lum || !r->prog_post || !r->prog_ui) { SDL_GL_DeleteContext(r->ctx); free(r); return NULL; }
+  r->prog_shadow = make_prog(VS_SHADOW, FS_SHADOW);
+  if (!r->prog_scene || !r->prog_lum || !r->prog_post || !r->prog_ui || !r->prog_shadow) { SDL_GL_DeleteContext(r->ctx); free(r); return NULL; }
   GLuint p = r->prog_scene;
 #define U(f, n) r->f = glGetUniformLocation(p, n)
   U(s_mvp, "uMVP"); U(s_mv, "uMV"); U(s_model, "uModel"); U(s_nmw, "uNmW"); U(s_nmv, "uNmV");
   U(s_mode, "uMode"); U(s_unlit, "uUnlit"); U(s_hastex, "uHasTex"); U(s_zheight, "uZHeight");
-  U(s_tint, "uTint"); U(s_ldir, "uLdir"); U(s_lcol, "uLcol"); U(s_lamb, "uLamb"); U(s_znf, "uZNF"); U(s_zh, "uZH"); U(s_tex, "uTex"); U(s_fogd, "uFogD"); U(s_fogc, "uFogC"); U(s_alpha, "uAlpha"); U(s_blend, "uBlend");
+  U(s_tint, "uTint"); U(s_ldir, "uLdir"); U(s_lcol, "uLcol"); U(s_lamb, "uLamb"); U(s_znf, "uZNF"); U(s_zh, "uZH"); U(s_tex, "uTex"); U(s_fogd, "uFogD"); U(s_fogc, "uFogC"); U(s_alpha, "uAlpha"); U(s_blend, "uBlend"); U(s_shon, "uShadowOn"); U(s_lvp, "uLightVP"); U(s_shadow, "uShadow");
+  r->sh_mvp = glGetUniformLocation(r->prog_shadow, "uMVP");
 #undef U
   glGenVertexArrays(1, &r->vao_empty);
+  /* Schattenkarte: Tiefentextur mit Hardware-PCF */
+  glGenTextures(1, &r->sm_tex); glBindTexture(GL_TEXTURE_2D, r->sm_tex);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, SM_SZ, SM_SZ, 0, GL_DEPTH_COMPONENT, GL_FLOAT, NULL);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_BORDER);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_BORDER);
+  { float one[4] = {1, 1, 1, 1}; glTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, one); }
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
+  glGenFramebuffers(1, &r->sm_fbo); glBindFramebuffer(GL_FRAMEBUFFER, r->sm_fbo);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, r->sm_tex, 0);
+  glDrawBuffer(GL_NONE); glReadBuffer(GL_NONE);
+  if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) fprintf(stderr, "GL: Schatten-Framebuffer unvollstaendig\n");
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
   make_targets(r, w, h);
   /* Luminanz-Ziel */
   glGenTextures(1, &r->lum_tex); glBindTexture(GL_TEXTURE_2D, r->lum_tex);
@@ -323,7 +362,7 @@ static void gl_destroy(ts_renderer *r) {
   if (!r) return;
   for (int i = 0; i < r->nmeshes; i++) if (r->meshes[i].valid) { glDeleteVertexArrays(1, &r->meshes[i].vao); glDeleteBuffers(1, &r->meshes[i].vbo); glDeleteBuffers(1, &r->meshes[i].ebo); }
   for (int i = 0; i < r->ntexs; i++) if (r->texs[i].valid) glDeleteTextures(1, &r->texs[i].id);
-  glDeleteProgram(r->prog_scene); glDeleteProgram(r->prog_lum); glDeleteProgram(r->prog_post); glDeleteProgram(r->prog_ui);
+  glDeleteProgram(r->prog_scene); glDeleteProgram(r->prog_lum); glDeleteProgram(r->prog_post); glDeleteProgram(r->prog_ui); glDeleteProgram(r->prog_shadow); glDeleteTextures(1, &r->sm_tex); glDeleteFramebuffers(1, &r->sm_fbo);
   SDL_GL_DeleteContext(r->ctx);
   free(r->meshes); free(r->texs); free(r->uiv); free(r);
 }
@@ -433,6 +472,49 @@ static void gl_render(ts_renderer *r, const ts_scene *scene, const ts_render_set
   int hdr = (s->view_mode == TS_VIEW_TEXTURED);
   r->st_in = r->st_drawn = 0;
 
+  /* ---- Schattenkarte ---- */
+  int shadow_on = s->shadows && hdr && scene->shadow_radius > 1.0f && M4(scene->camera.proj, 3, 3) == 0.0f;
+  mat4 lvp = m4_identity();
+  if (shadow_on) {
+    float R = scene->shadow_radius, k = SM_SZ / (2.0f * R), texel = 1.0f / k;
+    vec3 L = v3_norm(scene->light.dir);
+    vec3 up = fabsf(L.y) > 0.95f ? v3(1, 0, 0) : v3(0, 1, 0);
+    vec3 Lr = v3_norm(v3_cross(up, L)), Lu = v3_cross(L, Lr);
+    vec3 cen = scene->shadow_center;
+    float cx = floorf(v3_dot(cen, Lr) / texel) * texel, cy = floorf(v3_dot(cen, Lu) / texel) * texel, cz = v3_dot(cen, L);
+    cen = v3_add(v3_add(v3_scale(Lr, cx), v3_scale(Lu, cy)), v3_scale(L, cz));
+    memset(&lvp, 0, sizeof lvp);
+    M4(lvp, 0, 0) = Lr.x / R; M4(lvp, 0, 1) = Lr.y / R; M4(lvp, 0, 2) = Lr.z / R; M4(lvp, 0, 3) = -v3_dot(cen, Lr) / R;
+    M4(lvp, 1, 0) = Lu.x / R; M4(lvp, 1, 1) = Lu.y / R; M4(lvp, 1, 2) = Lu.z / R; M4(lvp, 1, 3) = -v3_dot(cen, Lu) / R;
+    M4(lvp, 2, 0) = -L.x / (4 * R); M4(lvp, 2, 1) = -L.y / (4 * R); M4(lvp, 2, 2) = -L.z / (4 * R); M4(lvp, 2, 3) = v3_dot(cen, L) / (4 * R);
+    M4(lvp, 3, 3) = 1.0f;
+    glBindFramebuffer(GL_FRAMEBUFFER, r->sm_fbo);
+    glViewport(0, 0, SM_SZ, SM_SZ);
+    glDepthMask(GL_TRUE); glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LESS);
+    glClearDepth(1.0); glClear(GL_DEPTH_BUFFER_BIT);
+    glDisable(GL_CULL_FACE); glEnable(GL_POLYGON_OFFSET_FILL); glPolygonOffset(2.0f, 4.0f);
+    glUseProgram(r->prog_shadow);
+    for (int ii = 0; ii < scene->ninstances; ii++) {
+      const ts_instance *in = &scene->instances[ii];
+      if (!(in->flags & TS_INST_VISIBLE) || (in->flags & (TS_INST_UNLIT | TS_INST_BLEND | TS_INST_NO_SHADOW))) continue;
+      if (in->mesh < 0 || in->mesh >= r->nmeshes || !r->meshes[in->mesh].valid) continue;
+      const gl_mesh *m = &r->meshes[in->mesh];
+      mat4 model = in->transform;
+      if (in->path) model = m4_mul(ts_path_eval(in->path, scene->time + in->time_offset), model);
+      mat4 mvp = m4_mul(lvp, model);
+      int all = 0x3F;
+      for (int q = 0; q < 8 && all; q++) {
+        vec3 corner = v3((q & 1) ? m->bmax.x : m->bmin.x, (q & 2) ? m->bmax.y : m->bmin.y, (q & 4) ? m->bmax.z : m->bmin.z);
+        all &= outcode(m4_mul_v4(mvp, v4_from3(corner, 1.0f)));
+      }
+      if (all) continue;
+      glUniformMatrix4fv(r->sh_mvp, 1, GL_FALSE, mvp.m);
+      glBindVertexArray(m->vao);
+      glDrawElements(GL_TRIANGLES, m->nidx, GL_UNSIGNED_INT, 0);
+    }
+    glDisable(GL_POLYGON_OFFSET_FILL);
+  }
+
   /* ---- Szene -> HDR-Target ---- */
   glBindFramebuffer(GL_FRAMEBUFFER, r->hdr_fbo);
   glViewport(0, 0, W, H);
@@ -462,6 +544,10 @@ static void gl_render(ts_renderer *r, const ts_scene *scene, const ts_render_set
   glUniform3f(r->s_lcol, scene->light.color.x, scene->light.color.y, scene->light.color.z);
   glUniform3f(r->s_lamb, scene->light.ambient.x, scene->light.ambient.y, scene->light.ambient.z);
   glUniform1i(r->s_tex, 0);
+  glUniform1i(r->s_shadow, 1);
+  glUniform1i(r->s_shon, shadow_on);
+  glUniformMatrix4fv(r->s_lvp, 1, GL_FALSE, lvp.m);
+  glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, r->sm_tex);
   glActiveTexture(GL_TEXTURE0);
   int ortho = (M4(scene->camera.proj, 3, 3) != 0.0f);
   glUniform1f(r->s_fogd, (hdr && !ortho) ? scene->fog_density : 0.0f);
