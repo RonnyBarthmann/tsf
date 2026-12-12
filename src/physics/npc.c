@@ -150,6 +150,24 @@ void ts_npc_world_step(ts_npc_world *w, ts_map *m, ts_vehicle *player, float dt)
 void ts_npc_player_callback(void *user, float dt) {
   ts_npc_cb_data *d = (ts_npc_cb_data *)user;
   ts_npc_world_step(d->w, d->m, d->v, dt);
+  /* Haeuser: statische Boxen gegen Fahrzeugboxen */
+  for (int hi = 0; hi < d->m->nbuildings; hi++) {
+    const ts_building *b = &d->m->buildings[hi];
+    for (int bi = 0; bi < 1 + d->v->has_trailer; bi++) {
+      ts_body *pb = &d->v->body[bi];
+      float dx = b->pos.x - pb->pos.x, dz = b->pos.z - pb->pos.z;
+      if (dx * dx + dz * dz > 40.0f * 40.0f) continue;
+      float s = sinf(b->yaw), c = cosf(b->yaw);
+      ts_obb hb; memset(&hb, 0, sizeof hb);
+      hb.c = v3(b->pos.x, b->pos.y + b->h * 0.5f, b->pos.z);
+      hb.R.m[0] = c; hb.R.m[2] = s; hb.R.m[4] = 1; hb.R.m[6] = -s; hb.R.m[8] = c;
+      hb.half = v3(b->w * 0.5f, b->h * 0.5f, b->d * 0.5f);
+      vec3 half = bi == 0 ? v3_scale(d->v->cfg.chassis_size, 0.5f) : v3_scale(d->v->cfg.trailer_size, 0.5f);
+      ts_obb box = ts_obb_from_body(pb, half, v3_zero());
+      ts_contact ct;
+      if (ts_obb_test(&hb, &box, &ct)) ts_resolve_contact(pb, NULL, &(ts_contact){v3_neg(ct.normal), ct.depth, ct.point}, 0.05f, 0.4f);
+    }
+  }
   /* Baeume (explizite): Kreis gegen Fahrzeugboxen */
   for (int ti = 0; ti < d->m->ntrees; ti++) {
     const ts_tree *t = &d->m->trees[ti];

@@ -24,12 +24,18 @@ static void free_cache(ts_map *m) {
 
 void ts_map_free(ts_map *m) {
   free_cache(m);
-  free(m->roads); free(m->areas); free(m->trees);
+  free(m->roads); free(m->areas); free(m->trees); free(m->buildings); free(m->prefabs);
   ts_map_init(m);
 }
 
 int ts_map_add_road(ts_map *m, ts_road r) { TS_ARR_PUSH(m->roads, m->nroads, m->caproads, r); m->cache_valid = 0; return m->nroads - 1; }
 int ts_map_add_area(ts_map *m, ts_area a) { TS_ARR_PUSH(m->areas, m->nareas, m->capareas, a); return m->nareas - 1; }
+int ts_map_add_building(ts_map *m, ts_building b) { TS_ARR_PUSH(m->buildings, m->nbuildings, m->capbuildings, b); return m->nbuildings - 1; }
+void ts_map_remove_building(ts_map *m, int i) {
+  if (i < 0 || i >= m->nbuildings) return;
+  memmove(&m->buildings[i], &m->buildings[i + 1], (size_t)(m->nbuildings - i - 1) * sizeof(ts_building));
+  m->nbuildings--;
+}
 int ts_map_add_tree(ts_map *m, ts_tree t) { TS_ARR_PUSH(m->trees, m->ntrees, m->captrees, t); return m->ntrees - 1; }
 
 void ts_map_remove_road(ts_map *m, int i) {
@@ -77,8 +83,13 @@ int ts_map_save(const ts_map *m, const char *path) {
   if (!f) return 0;
   fprintf(f, "# TruckSim map\nmap %s\n", m->name);
   fprintf(f, "spawn %g %g %g %g\n", m->spawn_pos.x, m->spawn_pos.y, m->spawn_pos.z, m->spawn_yaw);
+  for (int i = 0; i < m->nprefabs; i++) {
+    const ts_prefab *p = &m->prefabs[i];
+    fprintf(f, "prefab %d  %g %g %g %g  %g %g\n", p->type, p->pos.x, p->pos.y, p->pos.z, p->yaw, p->p0, p->p1);
+  }
   for (int i = 0; i < m->nroads; i++) {
     const ts_road *r = &m->roads[i];
+    if (r->prefab) continue;     /* kommt aus dem Prefab */
     fprintf(f, "road %d %g %d %d %g  %g %g %g %g  %g %g %g %g\n", r->type, r->width, r->lanes_fwd, r->lanes_back, r->tension,
             r->p0.x, r->p0.y, r->p0.z, r->yaw0, r->p1.x, r->p1.y, r->p1.z, r->yaw1);
   }
@@ -90,6 +101,10 @@ int ts_map_save(const ts_map *m, const char *path) {
   for (int i = 0; i < m->ntrees; i++) {
     const ts_tree *t = &m->trees[i];
     fprintf(f, "tree %d %g  %g %g %g %g\n", t->type, t->scale, t->pos.x, t->pos.y, t->pos.z, t->yaw);
+  }
+  for (int i = 0; i < m->nbuildings; i++) {
+    const ts_building *b = &m->buildings[i];
+    fprintf(f, "building %d  %g %g %g %g  %g %g %g %g\n", b->type, b->pos.x, b->pos.y, b->pos.z, b->yaw, b->w, b->d, b->h, b->roof);
   }
   fclose(f);
   return 1;
@@ -126,6 +141,14 @@ int ts_map_load(ts_map *m, const char *path) {
         if (a.type < 0 || a.type >= AREA_TYPE_COUNT) a.type = 0;
         ts_map_add_area(m, a);
       }
+    } else if (!strcmp(key, "building")) {
+      ts_building b; memset(&b, 0, sizeof b);
+      if (sscanf(rest, "%d %f %f %f %f %f %f %f %f", &b.type, &b.pos.x, &b.pos.y, &b.pos.z, &b.yaw, &b.w, &b.d, &b.h, &b.roof) == 9)
+        ts_map_add_building(m, b);
+    } else if (!strcmp(key, "prefab")) {
+      ts_prefab p; memset(&p, 0, sizeof p);
+      if (sscanf(rest, "%d %f %f %f %f %f %f", &p.type, &p.pos.x, &p.pos.y, &p.pos.z, &p.yaw, &p.p0, &p.p1) == 7 && p.type >= 0 && p.type < PF_TYPE_COUNT)
+        TS_ARR_PUSH(m->prefabs, m->nprefabs, m->capprefabs, p);
     } else if (!strcmp(key, "tree")) {
       ts_tree t; memset(&t, 0, sizeof t);
       if (sscanf(rest, "%d %f %f %f %f %f", &t.type, &t.scale, &t.pos.x, &t.pos.y, &t.pos.z, &t.yaw) == 6) {
@@ -135,6 +158,7 @@ int ts_map_load(ts_map *m, const char *path) {
     }
   }
   fclose(f);
+  ts_map_regen_prefabs(m);
   return 1;
 }
 

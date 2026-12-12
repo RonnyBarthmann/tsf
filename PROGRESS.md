@@ -45,3 +45,4 @@ Phase 6a: UI-Overlay (ts_ui_cmd + Font) im Renderer, dann 6b..6e. Danach Phase 7
   Offen/Polish: Vulkan, Kreuzungen/Mehrspur, Baumkollision fuer Waldbaeume, Fahrerkamera-Motorhaube, Menue-Eintrag fuer Editor (aktuell --editor).
 - Fahrersicht blendet Kabine aus (Innenansicht). Hinweis: Spiel speichert settings.cfg beim Beenden (auch --bits/--backend Overrides).
 - Session 3: Mehrspur (Markierungen als Geometrie, Spurversatz mit Mittellinie dv), Kreuzungen (>=3 Enden -> Flaeche, NPC-Abbiegen), ts_map_split_road + Editor-Taste K, maps/junction.map. Offen: Baumkollision Wald, Editor-Menueeintrag, Vulkan.
+- Session 4: Weltkarte (generator.c: 4 Staedte, Autobahnring aus Prefabs, Waldguertel), Haeuser (ts_building, Mesh+Kollision), Prefabs (prefab.c: gerade/Kurve/Auffahrt/Abfahrt, im Editor platzierbar), Editor-Tools F/U, --gen-world, simtest world. Standardkarte = Welt, --demo = alte Demo.

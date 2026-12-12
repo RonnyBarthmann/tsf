@@ -337,6 +337,7 @@ int ts_game_main(int argc, char **argv) {
     if (!strcmp(argv[i], "--backend") && i + 1 < argc) strncpy(g->set.backend, argv[++i], sizeof g->set.backend - 1);
     else if (!strcmp(argv[i], "--frames") && i + 1 < argc) max_frames = atoi(argv[++i]);
     else if (!strcmp(argv[i], "--shot") && i + 1 < argc) shot = argv[++i];
+    else if (!strcmp(argv[i], "--demo")) strcpy(g->set.map_path, "demo");
     else if (!strcmp(argv[i], "--map") && i + 1 < argc) strncpy(g->set.map_path, argv[++i], sizeof g->set.map_path - 1);
     else if (!strcmp(argv[i], "--view") && i + 1 < argc) opt_view = atoi(argv[++i]);
     else if (!strcmp(argv[i], "--bits") && i + 1 < argc) g->set.color_bits = atoi(argv[++i]);
@@ -352,7 +353,8 @@ int ts_game_main(int argc, char **argv) {
   if (!g->rd) { fprintf(stderr, "Renderer-Fehler\n"); return 1; }
 
   ts_map_init(&g->map);
-  if (!g->set.map_path[0] || !ts_map_load(&g->map, g->set.map_path)) ts_map_make_demo(&g->map);
+  if (!strcmp(g->set.map_path, "demo")) ts_map_make_demo(&g->map);                       /* kleine Rundkurs-Demokarte */
+  else if (!g->set.map_path[0] || !ts_map_load(&g->map, g->set.map_path)) ts_map_make_world(&g->map);   /* Standard: Weltkarte */
   ts_map_update_cache(&g->map);
   ts_map_render_build(&g->mr, &g->map, g->be, g->rd);
 

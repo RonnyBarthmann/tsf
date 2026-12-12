@@ -19,14 +19,17 @@ static void report(const ts_vehicle *v, float t) {
 }
 
 int main(int argc, char **argv) {
-  ts_map map; ts_map_init(&map); ts_map_make_demo(&map);
+  ts_map map; ts_map_init(&map);
+  const int world = argc > 1 && !strcmp(argv[1], "world");
+  if (world) ts_map_make_world(&map); else ts_map_make_demo(&map);
   ts_truck_config cfg; ts_truck_config_default(&cfg);
   const char *test = argc > 1 ? argv[1] : "all";
   if (argc > 2 && !strcmp(argv[2], "empty")) cfg.payload_mass = 0;
   if (argc > 2 && !strcmp(argv[2], "notrailer")) cfg.has_trailer = 0;
 
   ts_vehicle v;
-  ts_vehicle_init(&v, &cfg, &map, 0.0f, -30.0f, 0.0f);
+  if (world) ts_vehicle_init(&v, &cfg, &map, map.spawn_pos.x, map.spawn_pos.z, map.spawn_yaw);
+  else ts_vehicle_init(&v, &cfg, &map, 0.0f, -30.0f, 0.0f);
   ts_vehicle_input in; memset(&in, 0, sizeof in);
   float dt = 1.0f / 60.0f, t = 0;
 
@@ -65,6 +68,20 @@ int main(int argc, char **argv) {
     printf("-- Lenken rechts\n");
     in.steer = 0.4f; in.throttle = 0.3f;
     for (int i = 0; i < 60 * 8; i++, t += dt) { ts_vehicle_update(&v, &in, &map, dt); if (i % 60 == 0) report(&v, t); }
+  }
+  if (world) {
+    ts_npc_world nw; ts_npc_world_init(&nw);
+    ts_npc_cb_data cb = {&nw, &map, &v};
+    v.collide_cb = ts_npc_player_callback; v.collide_user = &cb;
+    in.shift_up = 1; ts_vehicle_update(&v, &in, &map, dt); in.shift_up = 0;
+    in.throttle = 1;
+    printf("-- Weltkarte: geradeaus, dann nach rechts in ein Haus\n");
+    for (int i = 0; i < 60 * 40; i++, t += dt) {
+      if (i > 60 * 12) { in.steer = -0.35f; in.throttle = 0.6f; }
+      ts_vehicle_update(&v, &in, &map, dt);
+      if (i % 120 == 0) report(&v, t);
+    }
+    ts_npc_world_free(&nw);
   }
   if (!strcmp(test, "npc")) {
     ts_npc_world nw; ts_npc_world_init(&nw);

@@ -9,9 +9,9 @@
 
 enum {
   M_ASPHALT_2W, M_ASPHALT_1W, M_ROAD_GRAVEL, M_ROAD_DIRT, M_SHOULDER,
-  M_GRASS, M_FOREST, M_DIRT, M_GRAVEL, M_MARK_W, M_MARK_Y, M_TREES, M_COUNT
+  M_GRASS, M_FOREST, M_DIRT, M_GRAVEL, M_MARK_W, M_MARK_Y, M_TREES, M_BUILD, M_COUNT
 };
-static const float mat_uv_scale[M_COUNT] = {1, 1, 1, 1, 1, 0.2f, 0.2f, 0.25f, 0.25f, 1, 1, 1};
+static const float mat_uv_scale[M_COUNT] = {1, 1, 1, 1, 1, 0.2f, 0.2f, 0.25f, 0.25f, 1, 1, 1, 1};
 
 typedef struct {
   int cx, cz;
@@ -230,6 +230,72 @@ static void add_junction(chunk_set *cs, const jnode *j) {
   (void)first;
 }
 
+/* ---------------- Haeuser ---------------- */
+
+static const float bld_wall[6][3] = {{0.80f, 0.76f, 0.66f}, {0.72f, 0.45f, 0.35f}, {0.85f, 0.83f, 0.78f},
+                                     {0.60f, 0.64f, 0.70f}, {0.78f, 0.70f, 0.45f}, {0.55f, 0.55f, 0.52f}};
+static const float bld_roof[3][3] = {{0.45f, 0.17f, 0.12f}, {0.22f, 0.22f, 0.25f}, {0.35f, 0.22f, 0.15f}};
+
+static vec3 bl(const ts_building *b, float lx, float ly, float lz) {   /* lokal -> Welt */
+  float s = sinf(b->yaw), c = cosf(b->yaw);
+  /* lokale x-Achse = (cos,0,-sin), z-Achse = (sin,0,cos) */
+  return v3(b->pos.x + lx * c + lz * s, b->pos.y + ly, b->pos.z - lx * s + lz * c);
+}
+
+static void bquad(ts_meshbuf *mb, vec3 a, vec3 b, vec3 c, vec3 d, vec3 col) {
+  vec3 n = v3_norm(v3_cross(v3_sub(b, a), v3_sub(d, a)));
+  uint32_t i0 = mb_vertex(mb, a, n, v2(0, 0), col), i1 = mb_vertex(mb, b, n, v2(1, 0), col);
+  uint32_t i2 = mb_vertex(mb, c, n, v2(1, 1), col), i3 = mb_vertex(mb, d, n, v2(0, 1), col);
+  mb_quad(mb, i0, i1, i2, i3);
+}
+
+static void add_building(chunk_set *cs, const ts_building *b) {
+  chunk_t *ch = get_chunk(cs, b->pos.x, b->pos.z);
+  ts_meshbuf *mb = &ch->mb[M_BUILD];
+  float hw = b->w * 0.5f, hd = b->d * 0.5f, h = b->h, rh = b->roof;
+  const float *wc = bld_wall[((unsigned)b->type) % 6], *rc = bld_roof[((unsigned)b->type / 6) % 3];
+  vec3 wall = v3(wc[0], wc[1], wc[2]), roof = v3(rc[0], rc[1], rc[2]);
+  vec3 win = v3(0.05f, 0.07f, 0.1f);
+  /* Waende (Normalen nach aussen, CCW von aussen gesehen) */
+  bquad(mb, bl(b, -hw, 0, hd), bl(b, hw, 0, hd), bl(b, hw, h, hd), bl(b, -hw, h, hd), wall);      /* +z (Strassenseite) */
+  bquad(mb, bl(b, hw, 0, -hd), bl(b, -hw, 0, -hd), bl(b, -hw, h, -hd), bl(b, hw, h, -hd), wall);  /* -z */
+  bquad(mb, bl(b, hw, 0, hd), bl(b, hw, 0, -hd), bl(b, hw, h, -hd), bl(b, hw, h, hd), wall);      /* +x */
+  bquad(mb, bl(b, -hw, 0, -hd), bl(b, -hw, 0, hd), bl(b, -hw, h, hd), bl(b, -hw, h, -hd), wall);  /* -x */
+  if (rh > 0.2f) {   /* Satteldach: First entlang x */
+    bquad(mb, bl(b, -hw - 0.4f, h, hd + 0.4f), bl(b, hw + 0.4f, h, hd + 0.4f), bl(b, hw + 0.4f, h + rh, 0), bl(b, -hw - 0.4f, h + rh, 0), roof);
+    bquad(mb, bl(b, hw + 0.4f, h, -hd - 0.4f), bl(b, -hw - 0.4f, h, -hd - 0.4f), bl(b, -hw - 0.4f, h + rh, 0), bl(b, hw + 0.4f, h + rh, 0), roof);
+    vec3 n1 = v3_norm(v3_cross(v3_sub(bl(b, hw, h, -hd), bl(b, hw, h, hd)), v3_sub(bl(b, hw, h + rh, 0), bl(b, hw, h, hd))));
+    uint32_t a0 = mb_vertex(mb, bl(b, hw, h, hd), n1, v2(0, 0), wall), a1 = mb_vertex(mb, bl(b, hw, h, -hd), n1, v2(1, 0), wall);
+    uint32_t a2 = mb_vertex(mb, bl(b, hw, h + rh, 0), n1, v2(0.5f, 1), wall);
+    mb_tri(mb, a0, a1, a2);
+    vec3 n2 = v3_neg(n1);
+    uint32_t c0 = mb_vertex(mb, bl(b, -hw, h, -hd), n2, v2(0, 0), wall), c1 = mb_vertex(mb, bl(b, -hw, h, hd), n2, v2(1, 0), wall);
+    uint32_t c2 = mb_vertex(mb, bl(b, -hw, h + rh, 0), n2, v2(0.5f, 1), wall);
+    mb_tri(mb, c0, c1, c2);
+  } else {           /* Flachdach */
+    bquad(mb, bl(b, -hw, h, hd), bl(b, hw, h, hd), bl(b, hw, h, -hd), bl(b, -hw, h, -hd), roof);
+  }
+  /* Fenster auf den beiden Laengsseiten (dunkle Quads knapp vor der Wand) */
+  int cols = (int)(b->w / 3.2f); if (cols < 1) cols = 1;
+  int rows = (int)(h / 3.0f); if (rows < 1) rows = 1;
+  float cw = b->w / cols;
+  for (int side = 0; side < 2; side++) {
+    float zf = side ? -hd - 0.03f : hd + 0.03f;
+    for (int r = 0; r < rows; r++) for (int c = 0; c < cols; c++) {
+      float cx = -hw + cw * (c + 0.5f), cy = 1.0f + r * 3.0f;
+      if (r == 0 && side == 0 && c == cols / 2) continue;   /* Tuer-Position frei */
+      if (side == 0)
+        bquad(mb, bl(b, cx - 0.5f, cy, zf), bl(b, cx + 0.5f, cy, zf), bl(b, cx + 0.5f, cy + 1.2f, zf), bl(b, cx - 0.5f, cy + 1.2f, zf), win);
+      else
+        bquad(mb, bl(b, cx + 0.5f, cy, zf), bl(b, cx - 0.5f, cy, zf), bl(b, cx - 0.5f, cy + 1.2f, zf), bl(b, cx + 0.5f, cy + 1.2f, zf), win);
+    }
+  }
+  if (b->h > 2.5f) {  /* Tuer (Strassenseite) */
+    float zf = hd + 0.03f;
+    bquad(mb, bl(b, -0.55f, 0, zf), bl(b, 0.55f, 0, zf), bl(b, 0.55f, 2.1f, zf), bl(b, -0.55f, 2.1f, zf), v3(0.25f, 0.14f, 0.08f));
+  }
+}
+
 /* ---------------- Flaechen ---------------- */
 
 static void add_area_tri(chunk_set *cs, const ts_area *a) {
@@ -369,6 +435,7 @@ void ts_map_render_build(ts_map_render *mr, ts_map *m, const ts_backend *be, ts_
   for (int i = 0; i < m->nroads; i++) add_road(&cs, &m->roads[i], jr[i * 2], jr[i * 2 + 1]);
   for (int j = 0; j < njs; j++) if (js[j].n >= 3) add_junction(&cs, &js[j]);
   free(js); free(jr);
+  for (int i = 0; i < m->nbuildings; i++) add_building(&cs, &m->buildings[i]);
   for (int i = 0; i < m->nareas; i++) { add_area_tri(&cs, &m->areas[i]); scatter_forest(&cs, m, i, &rng); }
   for (int i = 0; i < m->ntrees; i++) add_tree(&cs, &m->trees[i], &rng);
 
@@ -389,7 +456,7 @@ void ts_map_render_build(ts_map_render *mr, ts_map *m, const ts_backend *be, ts_
       if (mb->ni > 0) {
         ts_mesh_id id = mb_upload(mb, be, rd);
         push_mesh(mr, id);
-        ts_instance in = {id, k == M_TREES ? TS_INVALID : mr->tex[k], m4_identity(), v3(1, 1, 1),
+        ts_instance in = {id, k >= M_TREES ? TS_INVALID : mr->tex[k], m4_identity(), v3(1, 1, 1),
                           TS_INST_VISIBLE | (k == M_TREES ? TS_INST_DOUBLE_SIDED : 0), NULL, 0};
         TS_ARR_PUSH(mr->inst, mr->ninst, mr->capinst, in);
       }

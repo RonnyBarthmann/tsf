@@ -34,6 +34,11 @@ static int testscene_main(int argc, char **argv) {
     else if (!strcmp(argv[i], "--demo")) use_map = 1;
     else if (!strcmp(argv[i], "--map") && i + 1 < argc) { use_map = 1; map_file = argv[++i]; }
     else if (!strcmp(argv[i], "--save-demo") && i + 1 < argc) save_demo = argv[++i];
+    else if (!strcmp(argv[i], "--gen-world") && i + 1 < argc) {
+      ts_map wm; ts_map_init(&wm); ts_map_make_world(&wm);
+      printf(ts_map_save(&wm, argv[i + 1]) ? "Weltkarte gespeichert: %s (%d Strassen, %d Haeuser, %d Prefabs)\n" : "Fehler beim Speichern: %s\n", argv[i + 1], wm.nroads, wm.nbuildings, wm.nprefabs);
+      ts_map_free(&wm); return 0;
+    }
     else if (!strcmp(argv[i], "--cam") && i + 5 < argc) { have_cam = 1; for (int k = 0; k < 5; k++) cam_opt[k] = (float)atof(argv[++i]); }
   }
 
@@ -184,6 +189,17 @@ static int testscene_main(int argc, char **argv) {
 }
 
 int main(int argc, char **argv) {
+  for (int i = 1; i + 1 < argc; i++) {   /* Kartengeneratoren ohne Fenster */
+    if (!strcmp(argv[i], "--save-demo") || !strcmp(argv[i], "--gen-world")) {
+      ts_map wm; ts_map_init(&wm);
+      if (argv[i][2] == 's') ts_map_make_demo(&wm); else ts_map_make_world(&wm);
+      int ok = ts_map_save(&wm, argv[i + 1]);
+      printf(ok ? "Karte gespeichert: %s (%d Strassen, %d Haeuser, %d Prefabs, %d Flaechen)\n" : "Fehler beim Speichern: %s\n",
+             argv[i + 1], wm.nroads, wm.nbuildings, wm.nprefabs, wm.nareas);
+      ts_map_free(&wm);
+      return ok ? 0 : 1;
+    }
+  }
   for (int i = 1; i < argc; i++)
     if (!strcmp(argv[i], "--testscene")) return testscene_main(argc, argv);
     else if (!strcmp(argv[i], "--editor")) return ts_editor_main(argc, argv);

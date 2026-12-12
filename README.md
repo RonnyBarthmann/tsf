@@ -23,6 +23,8 @@ Hauptziel ist Debian/Ubuntu (GNOME/KDE, X11/Wayland), der Code ist aber so porta
 
 **Spiel** (`src/game/`)
 - Mehrspurige Straßen (bis 3 Spuren je Richtung, Markierungen automatisch) und Kreuzungen/Einmündungen (ab 3 zusammentreffenden Straßenenden entsteht eine Kreuzungsfläche; NPCs biegen dort ab). Im Editor teilt `K` eine Straße für Einmündungen; `maps/junction.map` ist ein Beispiel.
+- Standardkarte (prozedural, `ts_map_make_world`): vier Städte mit Straßengitter, Häusern (mit Kollision) und Waldgürtel, verbunden durch einen Autobahnring. Als Datei: `./build/trucksim --gen-world maps/world.map`; die kleine Rundkurs-Demo gibt es mit `--demo`.
+- Autobahn-Prefabs (`src/game/prefab.c`): Gerade (Länge einstellbar), Kurve (Winkel/Radius), Auffahrt, Abfahrt. Je zwei baulich getrennte Richtungsfahrbahnen; im Editor platzierbar und aneinander anschließbar.
 - Karte = Objektliste: Straßensegmente als Hermite-Spline zwischen zwei Endpunkten (X, Y, Z + Drehung), Spuren per Versatz von der Mitte, Dreiecksflächen (Wiese/Wald/Erde/Schotter, Baumdichte), Einzelbäume.
 - Menü: Tastenbelegung (je zwei Tasten pro Aktion), LKW-Konfiguration (Leistung, Gewicht, max. Drehzahl, Getriebe …), Grundeinstellungen (Backend, Auflösung, Farbtiefe …).
 - Vier Kameras: Fahrer, Rad, Vogelperspektive, FreeCam.
@@ -30,6 +32,7 @@ Hauptziel ist Debian/Ubuntu (GNOME/KDE, X11/Wayland), der Code ist aber so porta
 **Karteneditor** (`src/editor/`)
 - Draufsicht, gleicher Renderer wie das Spiel. Straßen (als Klickkette), Flächen und Bäume setzen, Punkte ziehen, Richtung drehen, Attribute ändern.
 - Mausrad ändert die Höhe (Y) des angefassten Punktes; Z-Buffer-Ansicht zeigt die Höhe als Helligkeit.
+- Prefabs (`F`: Autobahn-Segmente, rasten am Ausgang des letzten Segments ein) und Häuser (`U`) setzen/verschieben/drehen, Attribute per Tastatur.
 - Undo, Speichern, Laden.
 
 ## Bauen

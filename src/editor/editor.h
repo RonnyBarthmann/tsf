@@ -5,14 +5,16 @@
 #include "render/render.h"
 #include "game/map.h"
 
-typedef enum { TOOL_SELECT = 0, TOOL_ROAD, TOOL_AREA, TOOL_TREE, TOOL_COUNT } ts_ed_tool;
-typedef enum { SEL_NONE = 0, SEL_ROAD, SEL_AREA, SEL_TREE, SEL_SPAWN } ts_ed_sel_kind;
+typedef enum { TOOL_SELECT = 0, TOOL_ROAD, TOOL_AREA, TOOL_TREE, TOOL_PREFAB, TOOL_BUILDING, TOOL_COUNT } ts_ed_tool;
+typedef enum { SEL_NONE = 0, SEL_ROAD, SEL_AREA, SEL_TREE, SEL_SPAWN, SEL_PREFAB, SEL_BUILDING } ts_ed_sel_kind;
 typedef enum { DRAG_NONE = 0, DRAG_POS, DRAG_YAW, DRAG_BODY } ts_ed_drag;
 
 typedef struct {
   ts_road *roads; int nroads;
   ts_area *areas; int nareas;
   ts_tree *trees; int ntrees;
+  ts_prefab *prefabs; int nprefabs;
+  ts_building *buildings; int nbuildings;
   vec3 spawn_pos; float spawn_yaw;
 } ts_ed_snapshot;
 
@@ -37,6 +39,7 @@ typedef struct {
   int npend; vec3 pend_pos; float pend_yaw; int pend_has_yaw; int chain_prev;
   vec3 area_pts[3]; int narea_pts;
   int new_tree_type;
+  int new_prefab_type; float new_prefab_yaw;
   int mouse_x, mouse_y;
 
   /* Zustand */

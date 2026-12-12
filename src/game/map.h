@@ -21,6 +21,7 @@ typedef struct {
   float width;              /* Gesamtbreite der Fahrbahn in m */
   int lanes_fwd, lanes_back;/* Spuren in/gegen Segmentrichtung */
   float tension;            /* Tangentenfaktor, Standard 1.0 */
+  int prefab;               /* 0 = frei, sonst Prefab-Index+1 (wird aus dem Prefab erzeugt, nicht einzeln gespeichert) */
 } ts_road;
 
 /* Flaeche: Dreieck */
@@ -32,6 +33,13 @@ typedef struct {
 
 /* Einzelner, explizit platzierter Baum */
 typedef struct { vec3 pos; float yaw; int type; float scale; } ts_tree;
+
+/* Haus: Grundflaeche w (x) mal d (z), Wandhoehe h, Dachhoehe roof, gedreht um yaw */
+typedef struct { vec3 pos; float yaw; float w, d, h, roof; int type; } ts_building;
+
+/* Prefab (z.B. Autobahn-Segment); erzeugt Strassen relativ zu pos/yaw. p0/p1: typabhaengige Parameter */
+typedef enum { PF_HW_STRAIGHT = 0, PF_HW_CURVE, PF_HW_ONRAMP, PF_HW_OFFRAMP, PF_TYPE_COUNT } ts_prefab_type;
+typedef struct { int type; vec3 pos; float yaw; float p0, p1; } ts_prefab;
 
 /* Cache fuer schnelle Bodenabfragen (wird von map_update_cache gebaut) */
 typedef struct {
@@ -46,6 +54,8 @@ typedef struct {
   ts_road *roads; int nroads, caproads;
   ts_area *areas; int nareas, capareas;
   ts_tree *trees; int ntrees, captrees;
+  ts_building *buildings; int nbuildings, capbuildings;
+  ts_prefab *prefabs; int nprefabs, capprefabs;
   vec3 spawn_pos; float spawn_yaw;
   ts_road_cache *rc;   /* nroads Eintraege */
   int cache_valid;
@@ -67,6 +77,22 @@ int  ts_map_add_tree(ts_map *m, ts_tree t);
 void ts_map_remove_road(ts_map *m, int i);
 void ts_map_remove_area(ts_map *m, int i);
 void ts_map_remove_tree(ts_map *m, int i);
+int  ts_map_add_building(ts_map *m, ts_building b);
+void ts_map_remove_building(ts_map *m, int i);
+
+/* Prefabs (prefab.c) */
+int  ts_map_add_prefab(ts_map *m, ts_prefab p);      /* erzeugt auch die Strassen */
+void ts_map_remove_prefab(ts_map *m, int i);
+void ts_map_regen_prefabs(ts_map *m);                 /* alle prefab-Strassen neu erzeugen (Strassenindizes aendern sich!) */
+int  ts_prefab_generate(const ts_prefab *p, ts_road *out, int max);  /* Anzahl erzeugter Strassen */
+const char *ts_prefab_name(int type);
+void ts_prefab_defaults(int type, float *p0, float *p1);
+void ts_prefab_exit(const ts_prefab *p, vec3 *pos, float *yaw);          /* Ausgangspose (Mitte) */
+/* freie Rampenenden (Anschlusspunkte fuer Zufahrtsstrassen); Rueckgabe 1 wenn vorhanden */
+int  ts_prefab_ramp_end(const ts_prefab *p, vec3 *pos, float *yaw);
+/* Welt-Generator: mehrere Staedte, Autobahnring, Wald (generator.c) */
+void ts_map_make_world(ts_map *m);
+
 
 /* Teilt Strasse i bei Kurvenparameter t (0..1) in zwei Segmente; Rueckgabe: Index des zweiten Segments, -1 bei Fehler */
 int ts_map_split_road(ts_map *m, int i, float t);

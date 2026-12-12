@@ -41,7 +41,7 @@ static float wrap_pi(float a) {
 
 /* ---------------------------------------------------------------- Undo */
 
-static void snap_free(ts_ed_snapshot *s) { free(s->roads); free(s->areas); free(s->trees); memset(s, 0, sizeof *s); }
+static void snap_free(ts_ed_snapshot *s) { free(s->roads); free(s->areas); free(s->trees); free(s->prefabs); free(s->buildings); memset(s, 0, sizeof *s); }
 
 static void undo_push(ts_editor *e) {
   ts_map *m = &e->map;
@@ -55,6 +55,9 @@ static void undo_push(ts_editor *e) {
   if (m->nroads) { s->roads = ts_xmalloc((size_t)m->nroads * sizeof(ts_road)); memcpy(s->roads, m->roads, (size_t)m->nroads * sizeof(ts_road)); }
   if (m->nareas) { s->areas = ts_xmalloc((size_t)m->nareas * sizeof(ts_area)); memcpy(s->areas, m->areas, (size_t)m->nareas * sizeof(ts_area)); }
   if (m->ntrees) { s->trees = ts_xmalloc((size_t)m->ntrees * sizeof(ts_tree)); memcpy(s->trees, m->trees, (size_t)m->ntrees * sizeof(ts_tree)); }
+  if (m->nprefabs) { s->prefabs = ts_xmalloc((size_t)m->nprefabs * sizeof(ts_prefab)); memcpy(s->prefabs, m->prefabs, (size_t)m->nprefabs * sizeof(ts_prefab)); }
+  if (m->nbuildings) { s->buildings = ts_xmalloc((size_t)m->nbuildings * sizeof(ts_building)); memcpy(s->buildings, m->buildings, (size_t)m->nbuildings * sizeof(ts_building)); }
+  s->nprefabs = m->nprefabs; s->nbuildings = m->nbuildings;
   s->nroads = m->nroads; s->nareas = m->nareas; s->ntrees = m->ntrees;
   s->spawn_pos = m->spawn_pos; s->spawn_yaw = m->spawn_yaw;
 }
@@ -63,7 +66,9 @@ static void undo_pop(ts_editor *e) {
   if (e->nundo == 0) { set_status(e, "Nichts rueckgaengig zu machen"); return; }
   ts_ed_snapshot *s = &e->undo[--e->nundo];
   ts_map *m = &e->map;
-  m->nroads = 0; m->nareas = 0; m->ntrees = 0;
+  m->nroads = 0; m->nareas = 0; m->ntrees = 0; m->nprefabs = 0; m->nbuildings = 0;
+  for (int i = 0; i < s->nprefabs; i++) TS_ARR_PUSH(m->prefabs, m->nprefabs, m->capprefabs, s->prefabs[i]);
+  for (int i = 0; i < s->nbuildings; i++) ts_map_add_building(m, s->buildings[i]);
   for (int i = 0; i < s->nroads; i++) ts_map_add_road(m, s->roads[i]);
   for (int i = 0; i < s->nareas; i++) ts_map_add_area(m, s->areas[i]);
   for (int i = 0; i < s->ntrees; i++) ts_map_add_tree(m, s->trees[i]);
@@ -145,10 +150,29 @@ static ts_hit pick(const ts_editor *e, int mx, int my) {
     world_to_screen(e, m->spawn_pos.x, m->spawn_pos.z, &sx, &sy);
     consider(&h, hypotf(sx + d.x * YAW_HANDLE_PX - mx, sy + d.z * YAW_HANDLE_PX - my), SEL_SPAWN, 0, 0, DRAG_YAW);
   }
+  if (e->sel == SEL_PREFAB && e->sel_idx < m->nprefabs) {
+    const ts_prefab *pf = &m->prefabs[e->sel_idx]; vec3 d = ts_yaw_dir(pf->yaw);
+    world_to_screen(e, pf->pos.x, pf->pos.z, &sx, &sy);
+    consider(&h, hypotf(sx + d.x * YAW_HANDLE_PX - mx, sy + d.z * YAW_HANDLE_PX - my), SEL_PREFAB, e->sel_idx, 0, DRAG_YAW);
+  }
+  if (e->sel == SEL_BUILDING && e->sel_idx < m->nbuildings) {
+    const ts_building *bd = &m->buildings[e->sel_idx]; vec3 d = ts_yaw_dir(bd->yaw);
+    world_to_screen(e, bd->pos.x, bd->pos.z, &sx, &sy);
+    consider(&h, hypotf(sx + d.x * YAW_HANDLE_PX - mx, sy + d.z * YAW_HANDLE_PX - my), SEL_BUILDING, e->sel_idx, 0, DRAG_YAW);
+  }
   if (h.kind != SEL_NONE) return h;
   h.dist = HANDLE_PX;
+  for (int i = 0; i < m->nprefabs; i++) {
+    world_to_screen(e, m->prefabs[i].pos.x, m->prefabs[i].pos.z, &sx, &sy);
+    consider(&h, hypotf(sx - mx, sy - my), SEL_PREFAB, i, 0, DRAG_POS);
+  }
+  for (int i = 0; i < m->nbuildings; i++) {
+    world_to_screen(e, m->buildings[i].pos.x, m->buildings[i].pos.z, &sx, &sy);
+    consider(&h, hypotf(sx - mx, sy - my), SEL_BUILDING, i, 0, DRAG_POS);
+  }
   for (int i = 0; i < m->nroads; i++) {
     const ts_road *r = &m->roads[i];
+    if (r->prefab) continue;
     for (int k = 0; k < 2; k++) {
       vec3 p = k ? r->p1 : r->p0;
       world_to_screen(e, p.x, p.z, &sx, &sy);
@@ -186,7 +210,16 @@ static ts_hit pick(const ts_editor *e, int mx, int my) {
       prev = p;
     }
   }
-  if (besti >= 0) { h.kind = SEL_ROAD; h.idx = besti; h.sub = -1; h.what = DRAG_BODY; return h; }
+  if (besti >= 0) {
+    if (m->roads[besti].prefab) { h.kind = SEL_PREFAB; h.idx = m->roads[besti].prefab - 1; h.sub = 0; h.what = DRAG_BODY; return h; }
+    h.kind = SEL_ROAD; h.idx = besti; h.sub = -1; h.what = DRAG_BODY; return h;
+  }
+  for (int i = 0; i < m->nbuildings; i++) {    /* Haus-Grundflaeche */
+    const ts_building *bd = &m->buildings[i];
+    float dx = wx - bd->pos.x, dz = wz - bd->pos.z, s = sinf(bd->yaw), c = cosf(bd->yaw);
+    float lx = dx * c - dz * s, lz = dx * s + dz * c;
+    if (fabsf(lx) <= bd->w * 0.5f && fabsf(lz) <= bd->d * 0.5f) { h.kind = SEL_BUILDING; h.idx = i; h.sub = 0; h.what = DRAG_BODY; return h; }
+  }
   /* Flaechen */
   for (int i = m->nareas - 1; i >= 0; i--) {
     const ts_area *a = &m->areas[i];
@@ -225,6 +258,19 @@ static void apply_drag_pos(ts_editor *e, float wx, float wz) {
       break; }
     case SEL_TREE: m->trees[e->sel_idx].pos.x = wx; m->trees[e->sel_idx].pos.z = wz; break;
     case SEL_SPAWN: m->spawn_pos.x = wx; m->spawn_pos.z = wz; break;
+    case SEL_PREFAB: {
+      ts_prefab *pf = &m->prefabs[e->sel_idx];
+      pf->pos.x = wx; pf->pos.z = wz;
+      float bd = HANDLE_PX * mpp(e);                    /* Einrasten am Ausgang eines anderen Prefabs */
+      for (int i = 0; i < m->nprefabs; i++) {
+        if (i == e->sel_idx) continue;
+        vec3 xp; float xy; ts_prefab_exit(&m->prefabs[i], &xp, &xy);
+        float d = hypotf(xp.x - wx, xp.z - wz);
+        if (d < bd) { bd = d; pf->pos = xp; pf->yaw = xy; }
+      }
+      ts_map_regen_prefabs(m);
+      break; }
+    case SEL_BUILDING: m->buildings[e->sel_idx].pos.x = wx; m->buildings[e->sel_idx].pos.z = wz; break;
     default: break;
   }
 }
@@ -235,6 +281,8 @@ static void apply_drag_body(ts_editor *e, float wx, float wz) {
   ts_map *m = &e->map;
   if (e->sel == SEL_ROAD) { ts_road *r = &m->roads[e->sel_idx]; r->p0.x += dx; r->p0.z += dz; r->p1.x += dx; r->p1.z += dz; }
   else if (e->sel == SEL_AREA) { ts_area *a = &m->areas[e->sel_idx]; for (int k = 0; k < 3; k++) { a->p[k].x += dx; a->p[k].z += dz; } }
+  else if (e->sel == SEL_PREFAB) { m->prefabs[e->sel_idx].pos.x += dx; m->prefabs[e->sel_idx].pos.z += dz; ts_map_regen_prefabs(m); }
+  else if (e->sel == SEL_BUILDING) { m->buildings[e->sel_idx].pos.x += dx; m->buildings[e->sel_idx].pos.z += dz; }
 }
 
 static void apply_drag_yaw(ts_editor *e, float wx, float wz) {
@@ -247,6 +295,15 @@ static void apply_drag_yaw(ts_editor *e, float wx, float wz) {
   } else if (e->sel == SEL_SPAWN) {
     if (hypotf(wx - m->spawn_pos.x, wz - m->spawn_pos.z) < 0.2f) return;
     m->spawn_yaw = atan2f(wx - m->spawn_pos.x, wz - m->spawn_pos.z);
+  } else if (e->sel == SEL_PREFAB && e->sel_idx < m->nprefabs) {
+    ts_prefab *pf = &m->prefabs[e->sel_idx];
+    if (hypotf(wx - pf->pos.x, wz - pf->pos.z) < 0.5f) return;
+    pf->yaw = atan2f(wx - pf->pos.x, wz - pf->pos.z);
+    ts_map_regen_prefabs(m);
+  } else if (e->sel == SEL_BUILDING && e->sel_idx < m->nbuildings) {
+    ts_building *bd = &m->buildings[e->sel_idx];
+    if (hypotf(wx - bd->pos.x, wz - bd->pos.z) < 0.5f) return;
+    bd->yaw = atan2f(wx - bd->pos.x, wz - bd->pos.z);
   }
 }
 
@@ -312,6 +369,29 @@ void ts_ed_mouse_down(ts_editor *e, int mx, int my) {
   e->mouse_x = mx; e->mouse_y = my;
   if (e->tool == TOOL_ROAD) { click_road_tool(e, wx, wz); return; }
   if (e->tool == TOOL_AREA) { click_area_tool(e, wx, wz); return; }
+  if (e->tool == TOOL_PREFAB) {
+    undo_push(e);
+    ts_prefab pf; memset(&pf, 0, sizeof pf);
+    pf.type = e->new_prefab_type; pf.pos = v3(wx, 0, wz); pf.yaw = e->new_prefab_yaw;
+    ts_prefab_defaults(pf.type, &pf.p0, &pf.p1);
+    float bd = HANDLE_PX * mpp(e);                       /* an Ausgang eines vorhandenen Prefabs anschliessen */
+    for (int i = 0; i < e->map.nprefabs; i++) {
+      vec3 xp; float xy; ts_prefab_exit(&e->map.prefabs[i], &xp, &xy);
+      float d = hypotf(xp.x - wx, xp.z - wz);
+      if (d < bd) { bd = d; pf.pos = xp; pf.yaw = xy; }
+    }
+    int idx = ts_map_add_prefab(&e->map, pf);
+    e->sel = SEL_PREFAB; e->sel_idx = idx; e->sel_sub = 0; e->dirty = 1;
+    return;
+  }
+  if (e->tool == TOOL_BUILDING) {
+    undo_push(e);
+    ts_building b; memset(&b, 0, sizeof b);
+    b.pos = v3(wx, 0, wz); b.yaw = e->new_prefab_yaw; b.w = 10; b.d = 9; b.h = 6; b.roof = 2.5f; b.type = (int)(e->time * 3) % 18;
+    int idx = ts_map_add_building(&e->map, b);
+    e->sel = SEL_BUILDING; e->sel_idx = idx; e->sel_sub = 0; e->dirty = 1;
+    return;
+  }
   if (e->tool == TOOL_TREE) {
     undo_push(e);
     ts_tree t; memset(&t, 0, sizeof t);
@@ -366,6 +446,8 @@ void ts_ed_wheel(ts_editor *e, int mx, int my, int dy, int fast) {
       break;
     case SEL_TREE: if (idx < m->ntrees) m->trees[idx].pos.y += step; break;
     case SEL_SPAWN: m->spawn_pos.y += step; break;
+    case SEL_PREFAB: if (idx < m->nprefabs) { m->prefabs[idx].pos.y += step; ts_map_regen_prefabs(m); } break;
+    case SEL_BUILDING: if (idx < m->nbuildings) m->buildings[idx].pos.y += step; break;
     default: return;
   }
   e->dirty = 1;
@@ -384,6 +466,8 @@ static void delete_selected(ts_editor *e) {
   if (e->sel == SEL_ROAD && e->sel_idx < m->nroads) ts_map_remove_road(m, e->sel_idx);
   else if (e->sel == SEL_AREA && e->sel_idx < m->nareas) ts_map_remove_area(m, e->sel_idx);
   else if (e->sel == SEL_TREE && e->sel_idx < m->ntrees) ts_map_remove_tree(m, e->sel_idx);
+  else if (e->sel == SEL_PREFAB && e->sel_idx < m->nprefabs) ts_map_remove_prefab(m, e->sel_idx);
+  else if (e->sel == SEL_BUILDING && e->sel_idx < m->nbuildings) ts_map_remove_building(m, e->sel_idx);
   e->sel = SEL_NONE; e->dirty = 1; e->chain_prev = -1; e->npend = 0;
 }
 
@@ -429,7 +513,27 @@ static void attr_keys(ts_editor *e) {
     if (dq) { t->type = (t->type + 1) % TREE_TYPE_COUNT; e->new_tree_type = t->type; }
     if (d56) t->scale = ts_clampf(t->scale + d56 * 0.1f, 0.3f, 3.0f);
     if (dq || d56) e->dirty = 1;
+  } else if (e->sel == SEL_PREFAB && e->sel_idx < m->nprefabs) {
+    ts_prefab *pf = &m->prefabs[e->sel_idx];
+    int d78 = KP(SDL_SCANCODE_8) - KP(SDL_SCANCODE_7);
+    if (dq || d56 || d78) undo_push(e);
+    if (dq) { pf->type = (pf->type + 1) % PF_TYPE_COUNT; ts_prefab_defaults(pf->type, &pf->p0, &pf->p1); e->new_prefab_type = pf->type; }
+    if (d56) pf->p0 += d56 * (pf->type == PF_HW_CURVE ? 5.0f : (fast ? 50.0f : 10.0f));
+    if (d78 && pf->type == PF_HW_CURVE) pf->p1 = ts_clampf(pf->p1 + d78 * (fast ? 100.0f : 25.0f), 80.0f, 3000.0f);
+    if (pf->type == PF_HW_CURVE) pf->p0 = ts_clampf(pf->p0, -180.0f, 180.0f); else if (pf->p0 < 20.0f) pf->p0 = 20.0f;
+    if (dq || d56 || d78) { ts_map_regen_prefabs(m); e->dirty = 1; }
+  } else if (e->sel == SEL_BUILDING && e->sel_idx < m->nbuildings) {
+    ts_building *bd = &m->buildings[e->sel_idx];
+    int d12 = KP(SDL_SCANCODE_2) - KP(SDL_SCANCODE_1), d34 = KP(SDL_SCANCODE_4) - KP(SDL_SCANCODE_3), d78 = KP(SDL_SCANCODE_8) - KP(SDL_SCANCODE_7);
+    if (dq || d56 || d12 || d34 || d78) undo_push(e);
+    if (dq) bd->type = (bd->type + 1) % 18;
+    if (d56) bd->w = ts_clampf(bd->w + d56, 3, 60);
+    if (d78) bd->d = ts_clampf(bd->d + d78, 3, 60);
+    if (d12) bd->h = ts_clampf(bd->h + d12, 2, 60);
+    if (d34) bd->roof = ts_clampf(bd->roof + d34 * 0.5f, 0, 8);
+    if (dq || d56 || d12 || d34 || d78) e->dirty = 1;
   } else if (dq && e->tool == TOOL_TREE) e->new_tree_type = (e->new_tree_type + 1) % TREE_TYPE_COUNT;
+  else if (dq && e->tool == TOOL_PREFAB) e->new_prefab_type = (e->new_prefab_type + 1) % PF_TYPE_COUNT;
 #undef KP
 }
 
@@ -446,6 +550,9 @@ static void update_keys(ts_editor *e, float dt) {
     if (p->pressed[SDL_SCANCODE_N]) { e->tool = TOOL_ROAD; e->npend = 0; e->chain_prev = -1; }
     if (p->pressed[SDL_SCANCODE_B]) { e->tool = TOOL_AREA; e->narea_pts = 0; }
     if (p->pressed[SDL_SCANCODE_T]) { e->tool = TOOL_TREE; }
+    if (p->pressed[SDL_SCANCODE_F]) { e->tool = TOOL_PREFAB; }
+    if (p->pressed[SDL_SCANCODE_U]) { e->tool = TOOL_BUILDING; }
+    if (p->pressed[SDL_SCANCODE_R]) e->new_prefab_yaw = wrap_pi(e->new_prefab_yaw + 15.0f * TS_DEG2RAD * (fast ? -1.0f : 1.0f));
     if (p->pressed[SDL_SCANCODE_ESCAPE]) ts_ed_cancel(e);
     if (p->pressed[SDL_SCANCODE_DELETE] || p->pressed[SDL_SCANCODE_BACKSPACE]) delete_selected(e);
     if (p->pressed[SDL_SCANCODE_P]) {
@@ -586,6 +693,7 @@ static void draw_overlay(ts_editor *e) {
   /* Handles */
   for (int i = 0; i < m->nroads; i++) {
     const ts_road *r = &m->roads[i];
+    if (r->prefab) continue;
     for (int k = 0; k < 2; k++) {
       vec3 p = k ? r->p1 : r->p0;
       world_to_screen(e, p.x, p.z, &sx, &sy);
@@ -607,6 +715,38 @@ static void draw_overlay(ts_editor *e) {
       ui_handle(e, sx, sy, 9, 0.8f, 0.3f, 0.9f, sel);
       if (e->sel == SEL_AREA && e->sel_idx == i) ui_text(e, sx + 8, sy + 6, 1, 0.9f, 1, "y=%.2f", m->areas[i].p[k].y);
     }
+  for (int i = 0; i < m->nprefabs; i++) {                 /* Prefabs: Ursprung (gruen), Ausgang (rot) */
+    const ts_prefab *pf = &m->prefabs[i];
+    int sel = (e->sel == SEL_PREFAB && e->sel_idx == i);
+    world_to_screen(e, pf->pos.x, pf->pos.z, &sx, &sy);
+    ui_handle(e, sx, sy, sel ? 13 : 10, 0.2f, 0.9f, 0.9f, sel);
+    if (sel) {
+      vec3 d = ts_yaw_dir(pf->yaw);
+      ui_line(e, sx, sy, sx + d.x * YAW_HANDLE_PX, sy + d.z * YAW_HANDLE_PX, 1, 0.3f, 0.9f, 1, 0.9f);
+      ui_handle(e, sx + d.x * YAW_HANDLE_PX, sy + d.z * YAW_HANDLE_PX, 8, 0.3f, 0.9f, 1.0f, 0);
+      vec3 xp; float xy; ts_prefab_exit(pf, &xp, &xy);
+      world_to_screen(e, xp.x, xp.z, &sx2, &sy2);
+      ui_handle(e, sx2, sy2, 8, 0.9f, 0.2f, 0.2f, 0);
+      ui_text(e, sx + 10, sy + 8, 0.7f, 1, 1, "%s", ts_prefab_name(pf->type));
+    }
+  }
+  for (int i = 0; i < m->nbuildings; i++) {               /* Haeuser: Grundrissrahmen */
+    const ts_building *bd = &m->buildings[i];
+    int sel = (e->sel == SEL_BUILDING && e->sel_idx == i);
+    if (!sel && mpp(e) > 3.0f) continue;                  /* weit herausgezoomt nicht zeichnen */
+    float s = sinf(bd->yaw), c = cosf(bd->yaw), hw = bd->w * 0.5f, hd = bd->d * 0.5f;
+    float cxs[4] = {-hw, hw, hw, -hw}, czs[4] = {-hd, -hd, hd, hd};
+    float px[4], py[4];
+    for (int k = 0; k < 4; k++) world_to_screen(e, bd->pos.x + cxs[k] * c + czs[k] * s, bd->pos.z - cxs[k] * s + czs[k] * c, &px[k], &py[k]);
+    for (int k = 0; k < 4; k++) ui_line(e, px[k], py[k], px[(k + 1) % 4], py[(k + 1) % 4], 1, sel ? 1.0f : 0.6f, sel ? 0.8f : 0.5f, sel ? 0.2f : 0.5f, 0.9f);
+    if (sel) {
+      world_to_screen(e, bd->pos.x, bd->pos.z, &sx, &sy);
+      vec3 d = ts_yaw_dir(bd->yaw);
+      ui_handle(e, sx, sy, 9, 1, 0.8f, 0.2f, 1);
+      ui_line(e, sx, sy, sx + d.x * YAW_HANDLE_PX, sy + d.z * YAW_HANDLE_PX, 1, 1, 0.8f, 0.2f, 0.9f);
+      ui_handle(e, sx + d.x * YAW_HANDLE_PX, sy + d.z * YAW_HANDLE_PX, 8, 0.3f, 0.9f, 1.0f, 0);
+    }
+  }
   for (int i = 0; i < m->ntrees; i++) {
     world_to_screen(e, m->trees[i].pos.x, m->trees[i].pos.z, &sx, &sy);
     ui_handle(e, sx, sy, 6, 0.1f, 0.5f, 0.1f, e->sel == SEL_TREE && e->sel_idx == i);
@@ -643,7 +783,7 @@ static void draw_overlay(ts_editor *e) {
   ui_rect(e, (float)e->mouse_x, (float)e->mouse_y - 4, 1, 9, 1, 1, 1, 0.8f);
 
   /* Kopfzeile / Attribute */
-  static const char *tool_names[] = {"Auswahl (V)", "Strasse setzen (N)", "Flaeche setzen (B)", "Baum setzen (T)"};
+  static const char *tool_names[] = {"Auswahl (V)", "Strasse setzen (N)", "Flaeche setzen (B)", "Baum setzen (T)", "Prefab setzen (F)", "Haus setzen (U)"};
   ui_rect(e, 0, 0, (float)e->W, 40, 0, 0, 0, 0.6f);
   ui_text(e, 8, 6, 1, 1, 0.3f, "EDITOR  Werkzeug: %s   Karte: %s   [%s]", tool_names[e->tool], m->name, e->path);
   char info[200] = "";
@@ -658,6 +798,17 @@ static void draw_overlay(ts_editor *e) {
   } else if (e->sel == SEL_TREE && e->sel_idx < m->ntrees) {
     const ts_tree *t = &m->trees[e->sel_idx];
     snprintf(info, sizeof info, "Baum #%d: %s  Skalierung %.1f", e->sel_idx, tree_type_name(t->type), t->scale);
+  } else if (e->sel == SEL_PREFAB && e->sel_idx < m->nprefabs) {
+    const ts_prefab *pf = &m->prefabs[e->sel_idx];
+    if (pf->type == PF_HW_CURVE) snprintf(info, sizeof info, "Prefab #%d: %s  Winkel %.0f deg  Radius %.0f m  y=%.1f   [Q Typ | 5/6 Winkel | 7/8 Radius | Ziehen = Verschieben/Anschliessen | blau = Drehen]", e->sel_idx, ts_prefab_name(pf->type), pf->p0, pf->p1, pf->pos.y);
+    else snprintf(info, sizeof info, "Prefab #%d: %s  Laenge %.0f m  y=%.1f   [Q Typ | 5/6 Laenge | Ziehen = Verschieben/Anschliessen | blau = Drehen]", e->sel_idx, ts_prefab_name(pf->type), pf->p0, pf->pos.y);
+  } else if (e->sel == SEL_BUILDING && e->sel_idx < m->nbuildings) {
+    const ts_building *bd = &m->buildings[e->sel_idx];
+    snprintf(info, sizeof info, "Haus #%d: Typ %d  %.0f x %.0f m  Hoehe %.0f  Dach %.1f   [Q Farbe | 5/6 Breite | 7/8 Tiefe | 1/2 Hoehe | 3/4 Dach]", e->sel_idx, bd->type, bd->w, bd->d, bd->h, bd->roof);
+  } else if (e->tool == TOOL_PREFAB) {
+    snprintf(info, sizeof info, "Neues Prefab: %s  Drehung %.0f deg  [Q Typ | R drehen (Shift: zurueck) | Klick nahe Ausgang (rot) rastet an]", ts_prefab_name(e->new_prefab_type), e->new_prefab_yaw / TS_DEG2RAD);
+  } else if (e->tool == TOOL_BUILDING) {
+    snprintf(info, sizeof info, "Neues Haus  Drehung %.0f deg  [R drehen]", e->new_prefab_yaw / TS_DEG2RAD);
   } else if (e->sel == SEL_SPAWN) {
     snprintf(info, sizeof info, "Startpunkt: x %.1f y %.2f z %.1f  Gier %.0f deg", m->spawn_pos.x, m->spawn_pos.y, m->spawn_pos.z, m->spawn_yaw / TS_DEG2RAD);
   } else if (e->tool == TOOL_TREE) snprintf(info, sizeof info, "Neuer Baum: %s  (Q wechselt)", tree_type_name(e->new_tree_type));
@@ -669,7 +820,7 @@ static void draw_overlay(ts_editor *e) {
     float hh = 56;
     ui_rect(e, 0, (float)e->H - hh, (float)e->W, hh, 0, 0, 0, 0.6f);
     ui_text(e, 8, (float)e->H - hh + 4, 0.8f, 0.8f, 0.8f, "Links: waehlen/ziehen (Handle=Punkt, blau=Drehung, Flaeche=Verschieben) | Mausrad: Hoehe Y (Shift x8) | WASD/Pfeile scrollen | +/- Zoom");
-    ui_text(e, 8, (float)e->H - hh + 18, 0.8f, 0.8f, 0.8f, "Attribute: Q Typ | 1/2 3/4 Spuren | 5/6 Breite/Dichte/Groesse | 7/8 Spannung | X Richtung umkehren | K Strasse teilen (Kreuzung) | V Auswahl  N Strasse (Klick-Kette, Esc Ende)  B Flaeche (3 Klicks)  T Baum  P Startpunkt  Entf loeschen  Strg+Z Undo  Strg+S speichern  Strg+N neu");
+    ui_text(e, 8, (float)e->H - hh + 18, 0.8f, 0.8f, 0.8f, "Attribute: Q Typ | 1/2 3/4 Spuren | 5/6 Breite/Dichte/Groesse | 7/8 Spannung | X Richtung umkehren | K Strasse teilen (Kreuzung) | V Auswahl  N Strasse  B Flaeche  T Baum  F Prefab (Autobahn)  U Haus  R Drehung  P Startpunkt  Entf loeschen  Strg+Z Undo  Strg+S speichern  Strg+N neu");
     ui_text(e, 8, (float)e->H - hh + 32, 0.8f, 0.8f, 0.8f, "Z/F2 Hoehenansicht (Z-Buffer)  F1 Textur  F3 Draht  F4/F5 Normalen  F6 Dither  [ ] Bits  G Raster  H Hilfe  F10 Ende");
   }
   if (e->time < e->status_time) {
@@ -738,6 +889,14 @@ int ts_editor_main(int argc, char **argv) {
     e->tool = TOOL_AREA;
     float ap[][2] = {{-30, 20}, {40, 70}, {-20, 110}};
     for (int i = 0; i < 3; i++) { float sx, sy; world_to_screen(e, ap[i][0], ap[i][1], &sx, &sy); ts_ed_mouse_down(e, (int)sx, (int)sy); ts_ed_mouse_up(e); }
+    e->tool = TOOL_PREFAB; e->new_prefab_yaw = 0;
+    { int types[3] = {PF_HW_STRAIGHT, PF_HW_ONRAMP, PF_HW_CURVE}; float sx, sy; world_to_screen(e, 130, -10, &sx, &sy);
+      for (int i = 0; i < 3; i++) {
+        e->new_prefab_type = types[i];
+        if (i) { vec3 xp; float xy; ts_prefab_exit(&e->map.prefabs[e->map.nprefabs - 1], &xp, &xy); world_to_screen(e, xp.x, xp.z, &sx, &sy); }
+        ts_ed_mouse_down(e, (int)sx, (int)sy); ts_ed_mouse_up(e);
+      } }
+    e->tool = TOOL_BUILDING; { float sx, sy; world_to_screen(e, 20, 60, &sx, &sy); ts_ed_mouse_down(e, (int)sx, (int)sy); ts_ed_mouse_up(e); }
     e->tool = TOOL_SELECT;
     /* Endpunkt der ersten Strasse greifen (60,20), nach oben ziehen und Hoehe aendern */
     float sx, sy; world_to_screen(e, 60, 20, &sx, &sy);
@@ -746,6 +905,7 @@ int ts_editor_main(int argc, char **argv) {
     for (int i = 0; i < 12; i++) ts_ed_wheel(e, (int)sx + 20, (int)sy - 10, 1, 1);
     ts_ed_mouse_up(e);
     for (int i = 0; i < 4; i++) { e->time += 1.0; }
+    printf("test: prefabs=%d buildings=%d\n", e->map.nprefabs, e->map.nbuildings);
     printf("test: roads=%d areas=%d  p1.y=%.2f  road0.p1=(%.1f,%.1f)\n", e->map.nroads, e->map.nareas,
            e->map.roads[0].p1.y, e->map.roads[0].p1.x, e->map.roads[0].p1.z);
     ts_ed_wheel(e, 0, 0, 0, 0);
