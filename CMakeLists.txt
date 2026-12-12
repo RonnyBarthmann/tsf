@@ -21,6 +21,7 @@ option(TS_ENABLE_VULKAN "Build Vulkan backend if available" ON)
 set(TS_SOURCES
   src/main.c
   src/core/util.c
+  src/core/threadpool.c
   src/platform/platform_sdl.c
   src/render/render.c
   src/render/meshgen.c

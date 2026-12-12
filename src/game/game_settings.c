@@ -122,8 +122,8 @@ void ts_settings_defaults(ts_settings *s) {
 int ts_settings_save(const ts_settings *s, const char *path) {
   FILE *f = fopen(path, "w");
   if (!f) return 0;
-  fprintf(f, "# TruckSim settings\nbackend %s\nwindow %d %d\nbits %d\ndither %d\ntonemap %d\nautoexposure %d\napspeed %.2f\n",
-          s->backend, s->win_w, s->win_h, s->color_bits, s->dither, s->tonemap, s->auto_exposure, s->ap_speed);
+  fprintf(f, "# TruckSim settings\nbackend %s\nwindow %d %d\nbits %d\ndither %d\ntonemap %d\nautoexposure %d\napspeed %.2f\nthreads %d\n",
+          s->backend, s->win_w, s->win_h, s->color_bits, s->dither, s->tonemap, s->auto_exposure, s->ap_speed, s->threads);
   if (s->map_path[0]) fprintf(f, "map %s\n", s->map_path);
   for (int a = 0; a < ACT_COUNT; a++) {
     const char *k0 = s->keys[a][0] ? SDL_GetScancodeName((SDL_Scancode)s->keys[a][0]) : "-";
@@ -158,6 +158,7 @@ int ts_settings_load(ts_settings *s, const char *path) {
     else if (!strcmp(key, "dither")) s->dither = atoi(rest);
     else if (!strcmp(key, "tonemap")) s->tonemap = atoi(rest);
     else if (!strcmp(key, "autoexposure")) s->auto_exposure = atoi(rest);
+    else if (!strcmp(key, "threads")) s->threads = atoi(rest);
     else if (!strcmp(key, "apspeed")) { s->ap_speed = (float)atof(rest); if (s->ap_speed < 0.3f) s->ap_speed = 0.3f; if (s->ap_speed > 1.6f) s->ap_speed = 1.6f; }
     else if (!strcmp(key, "map")) strncpy(s->map_path, rest, sizeof s->map_path - 1);
     else if (!strcmp(key, "bind")) {

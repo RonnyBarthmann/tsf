@@ -16,6 +16,7 @@
 #include "render/render.h"
 #include "core/util.h"
 #include "render/font.h"
+#include "core/threadpool.h"
 
 /* ====================================================================== */
 /* Datentypen                                                             */
@@ -57,18 +58,24 @@ struct ts_renderer {
   float *fb;       /* W*H*3 HDR */
   float *depth;    /* W*H, NDC z */
   uint32_t *out;   /* W*H ARGB */
-  float *err0, *err1;
+  float *err;      /* Fehlerpuffer fuer Dithering (je Band 2 Zeilen) */
 
   mesh_t *meshes; int nmeshes, capmeshes;
   tex_t *texs;    int ntexs, captexs;
 
-  vtx *vs_buf; scr_t *sc_buf; size_t vs_cap;
+  /* Geometrie-Arena (Vertex-Shader-Ausgabe aller Instanzen des Frames) + Dreiecksliste fuer den parallelen Rasterizer */
+  vtx *ar_v; scr_t *ar_s; size_t ar_n, ar_cap;
+  struct tri_s *tris; size_t ntris, captris;
+  struct draw_ctx_s *ctxs; int nctx, capctx;
+  uint32_t *bin_idx; size_t cap_bin; uint32_t *bin_start; int cap_bands;
+
+  ts_pool *pool; int nthreads_req;
 
   float exposure; int exposure_init;
   int st_in, st_drawn;
 };
 
-typedef struct {
+typedef struct draw_ctx_s {
   ts_renderer *r;
   int W, H;
   ts_view_mode mode;
@@ -79,6 +86,10 @@ typedef struct {
   const tex_t *tex;
   int ortho; float oa, ob;      /* ortho: dist = -(z - ob)/oa */
 } draw_ctx;
+
+typedef struct tri_s { uint32_t i[3]; uint32_t ctx; int32_t miny, maxy; int back; } tri_t;
+#define BAND_H 16
+#define MAX_BANDS 32
 
 /* ====================================================================== */
 /* Texturen                                                               */
@@ -190,7 +201,7 @@ static int clip_polygon(vtx *poly, int n) {
 /* ====================================================================== */
 
 static void raster_tri(const draw_ctx *c, const vtx *v0, const vtx *v1, const vtx *v2,
-                       const scr_t *s0, const scr_t *s1, const scr_t *s2, int back) {
+                       const scr_t *s0, const scr_t *s1, const scr_t *s2, int back, int ylo, int yhi) {
   ts_renderer *r = c->r;
   float x0 = s0->sx, y0 = s0->sy, x1 = s1->sx, y1 = s1->sy, x2 = s2->sx, y2 = s2->sy;
   float det = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0);
@@ -202,9 +213,9 @@ static void raster_tri(const draw_ctx *c, const vtx *v0, const vtx *v1, const vt
   int miny = (int)floorf(ts_minf(y0, ts_minf(y1, y2)));
   int maxy = (int)ceilf(ts_maxf(y0, ts_maxf(y1, y2)));
   if (minx < 0) minx = 0;
-  if (miny < 0) miny = 0;
+  if (miny < ylo) miny = ylo;
   if (maxx > c->W - 1) maxx = c->W - 1;
-  if (maxy > c->H - 1) maxy = c->H - 1;
+  if (maxy > yhi - 1) maxy = yhi - 1;
   if (minx > maxx || miny > maxy) return;
 
   float dl1dx = (y2 - y0) * idet, dl1dy = -(x2 - x0) * idet;
@@ -335,33 +346,104 @@ static void draw_line(const draw_ctx *c, const scr_t *a, const scr_t *b) {
   }
 }
 
-/* Polygon (bereits geclippt) -> Viewport -> Culling -> Raster */
-static void draw_polygon(const draw_ctx *c, vtx *p, int n, int *drawn) {
-  scr_t s[16];
-  for (int i = 0; i < n; i++) {
-    float iw = 1.0f / p[i].clip.w;
-    float nx = p[i].clip.x * iw, ny = p[i].clip.y * iw, nz = p[i].clip.z * iw;
-    s[i].sx = (nx * 0.5f + 0.5f) * c->W;
-    s[i].sy = (1.0f - (ny * 0.5f + 0.5f)) * c->H;
-    s[i].z = nz; s[i].iw = iw;
+/* Arena: Platz fuer n weitere Vertices (Index des ersten zurueckgeben) */
+static size_t arena_alloc(ts_renderer *r, size_t n) {
+  if (r->ar_n + n > r->ar_cap) {
+    r->ar_cap = (r->ar_n + n) * 2 + 4096;
+    r->ar_v = ts_xrealloc(r->ar_v, r->ar_cap * sizeof(vtx));
+    r->ar_s = ts_xrealloc(r->ar_s, r->ar_cap * sizeof(scr_t));
   }
-  /* Vorzeichenbehaftete Flaeche (y nach unten): vorne = negativ (CCW im NDC) */
-  float area = 0;
-  for (int i = 0; i < n; i++) {
-    int j = (i + 1) % n;
-    area += s[i].sx * s[j].sy - s[j].sx * s[i].sy;
-  }
-  area *= 0.5f;
+  size_t base = r->ar_n; r->ar_n += n;
+  return base;
+}
+static inline void to_screen(const draw_ctx *c, const vtx *v, scr_t *s) {
+  if (v->clip.w <= 1e-9f) { s->sx = s->sy = s->z = s->iw = 0; return; }
+  float iw = 1.0f / v->clip.w;
+  float nx = v->clip.x * iw, ny = v->clip.y * iw, nz = v->clip.z * iw;
+  s->sx = (nx * 0.5f + 0.5f) * c->W;
+  s->sy = (1.0f - (ny * 0.5f + 0.5f)) * c->H;
+  s->z = nz; s->iw = iw;
+}
+
+/* Dreieck aus Arena-Vertices: Culling, danach in die Dreiecksliste (oder bei Wireframe sofort zeichnen). */
+static void emit_tri(const draw_ctx *c, int ctx_index, uint32_t a, uint32_t b, uint32_t d, int *drawn) {
+  ts_renderer *r = c->r;
+  const scr_t *s0 = &r->ar_s[a], *s1 = &r->ar_s[b], *s2 = &r->ar_s[d];
+  float area = 0.5f * ((s1->sx - s0->sx) * (s2->sy - s0->sy) - (s2->sx - s0->sx) * (s1->sy - s0->sy));
   if (fabsf(area) < 1e-8f) return;
   int back = area > 0;
   if (back && !c->double_sided) return;
   (*drawn)++;
   if (c->mode == TS_VIEW_WIREFRAME) {
-    for (int i = 0; i < n; i++) draw_line(c, &s[i], &s[(i + 1) % n]);
+    draw_line(c, s0, s1); draw_line(c, s1, s2); draw_line(c, s2, s0);
     return;
   }
-  for (int i = 1; i + 1 < n; i++)
-    raster_tri(c, &p[0], &p[i], &p[i + 1], &s[0], &s[i], &s[i + 1], back);
+  int miny = (int)floorf(ts_minf(s0->sy, ts_minf(s1->sy, s2->sy)));
+  int maxy = (int)ceilf(ts_maxf(s0->sy, ts_maxf(s1->sy, s2->sy)));
+  if (miny < 0) miny = 0;
+  if (maxy > c->H - 1) maxy = c->H - 1;
+  if (miny > maxy) return;
+  if (r->ntris == r->captris) { r->captris = r->captris ? r->captris * 2 : 65536; r->tris = ts_xrealloc(r->tris, r->captris * sizeof(tri_t)); }
+  tri_t *t = &r->tris[r->ntris++];
+  t->i[0] = a; t->i[1] = b; t->i[2] = d; t->ctx = (uint32_t)ctx_index; t->miny = miny; t->maxy = maxy; t->back = back;
+}
+
+/* Geclipptes Polygon: Vertices in die Arena, als Faecher triangulieren */
+static void emit_polygon(const draw_ctx *c, int ctx_index, const vtx *p, int n, int *drawn) {
+  ts_renderer *r = c->r;
+  size_t base = arena_alloc(r, (size_t)n);
+  for (int i = 0; i < n; i++) { r->ar_v[base + i] = p[i]; to_screen(c, &p[i], &r->ar_s[base + i]); }
+  if (c->mode == TS_VIEW_WIREFRAME) {       /* Umriss des Polygons, nicht die Faecher-Diagonalen */
+    int cnt = 0; float area = 0;
+    for (int i = 0; i < n; i++) { int j = (i + 1) % n; area += r->ar_s[base + i].sx * r->ar_s[base + j].sy - r->ar_s[base + j].sx * r->ar_s[base + i].sy; }
+    if (fabsf(area) < 1e-8f || (area > 0 && !c->double_sided)) return;
+    (void)cnt; (*drawn)++;
+    for (int i = 0; i < n; i++) draw_line(c, &r->ar_s[base + i], &r->ar_s[base + (i + 1) % n]);
+    return;
+  }
+  for (int i = 1; i + 1 < n; i++) emit_tri(c, ctx_index, (uint32_t)base, (uint32_t)(base + i), (uint32_t)(base + i + 1), drawn);
+}
+
+/* ---------- Paralleler Rasterizer: Zeilenbaender ---------- */
+
+typedef struct { ts_renderer *r; float bg[3]; int clear; int nb; } band_job;
+
+static void raster_band(void *ud, int job, int worker) {
+  (void)worker;
+  band_job *bj = (band_job *)ud; ts_renderer *r = bj->r;
+  int y0 = job * BAND_H, y1 = y0 + BAND_H; if (y1 > r->H) y1 = r->H;
+  if (bj->clear) {
+    for (size_t i = (size_t)y0 * r->W; i < (size_t)y1 * r->W; i++) {
+      r->fb[i * 3] = bj->bg[0]; r->fb[i * 3 + 1] = bj->bg[1]; r->fb[i * 3 + 2] = bj->bg[2]; r->depth[i] = 2.0f;
+    }
+  }
+  for (uint32_t k = r->bin_start[job]; k < r->bin_start[job + 1]; k++) {
+    const tri_t *t = &r->tris[r->bin_idx[k]];
+    raster_tri(&r->ctxs[t->ctx], &r->ar_v[t->i[0]], &r->ar_v[t->i[1]], &r->ar_v[t->i[2]],
+               &r->ar_s[t->i[0]], &r->ar_s[t->i[1]], &r->ar_s[t->i[2]], t->back, y0, y1);
+  }
+}
+
+/* Dreiecke nach Baendern sortieren (stabil -> Zeichenreihenfolge pro Band bleibt erhalten) */
+static void bin_tris(ts_renderer *r, int nb) {
+  if (nb + 1 > r->cap_bands) { r->cap_bands = nb + 1; r->bin_start = ts_xrealloc(r->bin_start, (size_t)(nb + 1) * sizeof(uint32_t)); }
+  memset(r->bin_start, 0, (size_t)(nb + 1) * sizeof(uint32_t));
+  size_t total = 0;
+  for (size_t i = 0; i < r->ntris; i++) {
+    int b0 = r->tris[i].miny / BAND_H, b1 = r->tris[i].maxy / BAND_H;
+    for (int b = b0; b <= b1; b++) r->bin_start[b + 1]++;
+    total += (size_t)(b1 - b0 + 1);
+  }
+  for (int b = 0; b < nb; b++) r->bin_start[b + 1] += r->bin_start[b];
+  if (total > r->cap_bin) { r->cap_bin = total * 2 + 1024; r->bin_idx = ts_xrealloc(r->bin_idx, r->cap_bin * sizeof(uint32_t)); }
+  uint32_t fill[MAX_BANDS * 8];
+  uint32_t *fp = nb <= (int)(sizeof fill / sizeof fill[0]) ? fill : ts_xmalloc((size_t)nb * sizeof(uint32_t));
+  for (int b = 0; b < nb; b++) fp[b] = r->bin_start[b];
+  for (size_t i = 0; i < r->ntris; i++) {
+    int b0 = r->tris[i].miny / BAND_H, b1 = r->tris[i].maxy / BAND_H;
+    for (int b = b0; b <= b1; b++) r->bin_idx[fp[b]++] = (uint32_t)i;
+  }
+  if (fp != fill) free(fp);
 }
 
 /* ====================================================================== */
@@ -391,40 +473,23 @@ static inline float tonemap_ch(float x, int mode) {
   }
 }
 
-static void post_process(ts_renderer *r, const ts_render_settings *s, float dt) {
-  int W = r->W, H = r->H;
-  int hdr = (s->view_mode == TS_VIEW_TEXTURED);
+typedef struct { ts_renderer *r; const ts_render_settings *s; float ex; int hdr; int nb; } post_job;
 
-  /* --- Auto-Exposure (Eye Adaptation) --- */
-  if (hdr) {
-    if (s->auto_exposure) {
-      double sum = 0; int cnt = 0;
-      for (int y = 0; y < H; y += 4)
-        for (int x = 0; x < W; x += 4) {
-          const float *p = &r->fb[((size_t)y * W + x) * 3];
-          float lum = 0.2126f * p[0] + 0.7152f * p[1] + 0.0722f * p[2];
-          sum += logf(lum + 1e-4f); cnt++;
-        }
-      float avg = cnt ? expf((float)(sum / cnt)) : 0.18f;
-      float wanted = ts_clampf(s->exposure_target / ts_maxf(avg, 1e-4f), 0.03f, 30.0f);
-      if (!r->exposure_init) { r->exposure = wanted; r->exposure_init = 1; }
-      else r->exposure += (wanted - r->exposure) * (1.0f - expf(-s->exposure_speed * dt));
-    } else {
-      r->exposure = s->exposure; r->exposure_init = 1;
-    }
-  }
-  float ex = hdr ? r->exposure : 1.0f;
-
-  /* --- Tonemap + Gamma + Dithering --- */
+/* Tonemap + sRGB + Dithering fuer Zeilen [y0,y1) (Fehlerdiffusion startet je Band neu) */
+static void post_rows(void *ud, int job, int worker) {
+  (void)worker;
+  post_job *pj = (post_job *)ud; ts_renderer *r = pj->r; const ts_render_settings *s = pj->s;
+  int W = r->W, H = r->H, hdr = pj->hdr; float ex = pj->ex;
+  int y0 = (int)((long)H * job / pj->nb), y1 = (int)((long)H * (job + 1) / pj->nb);
   int bits = s->color_bits < 1 ? 1 : (s->color_bits > 8 ? 8 : s->color_bits);
   int levels = (1 << bits) - 1;
   float fl = (float)levels;
   size_t en = (size_t)(W + 2) * 3;
-  memset(r->err0, 0, en * sizeof(float));
-  memset(r->err1, 0, en * sizeof(float));
-  float *ecur = r->err0, *enext = r->err1;
+  float *ecur = r->err + (size_t)job * en * 2, *enext = ecur + en;
+  memset(ecur, 0, en * sizeof(float));
+  memset(enext, 0, en * sizeof(float));
 
-  for (int y = 0; y < H; y++) {
+  for (int y = y0; y < y1; y++) {
     int dir = (s->dither && (y & 1)) ? -1 : 1;     /* Serpentine */
     int x = dir > 0 ? 0 : W - 1;
     memset(enext, 0, en * sizeof(float));
@@ -458,9 +523,38 @@ static void post_process(ts_renderer *r, const ts_render_settings *s, float dt) 
       uint32_t B = (uint32_t)(qi[2] * 255.0f / fl + 0.5f);
       r->out[(size_t)y * W + x] = 0xFF000000u | (R << 16) | (G << 8) | B;
     }
-    float *t = ecur; ecur = enext; enext = t;
+    float *tmp = ecur; ecur = enext; enext = tmp;
     memset(enext, 0, en * sizeof(float));
   }
+}
+
+static void post_process(ts_renderer *r, const ts_render_settings *s, float dt) {
+  int W = r->W, H = r->H;
+  int hdr = (s->view_mode == TS_VIEW_TEXTURED);
+
+  /* --- Auto-Exposure (Eye Adaptation) --- */
+  if (hdr) {
+    if (s->auto_exposure) {
+      double sum = 0; int cnt = 0;
+      for (int y = 0; y < H; y += 4)
+        for (int x = 0; x < W; x += 4) {
+          const float *p = &r->fb[((size_t)y * W + x) * 3];
+          float lum = 0.2126f * p[0] + 0.7152f * p[1] + 0.0722f * p[2];
+          sum += logf(lum + 1e-4f); cnt++;
+        }
+      float avg = cnt ? expf((float)(sum / cnt)) : 0.18f;
+      float wanted = ts_clampf(s->exposure_target / ts_maxf(avg, 1e-4f), 0.03f, 30.0f);
+      if (!r->exposure_init) { r->exposure = wanted; r->exposure_init = 1; }
+      else r->exposure += (wanted - r->exposure) * (1.0f - expf(-s->exposure_speed * dt));
+    } else {
+      r->exposure = s->exposure; r->exposure_init = 1;
+    }
+  }
+  post_job pj = {r, s, hdr ? r->exposure : 1.0f, hdr, 1};
+  int nt = ts_pool_size(r->pool);
+  pj.nb = nt < MAX_BANDS ? nt : MAX_BANDS;
+  if (pj.nb > H) pj.nb = H;
+  ts_pool_run(r->pool, pj.nb, post_rows, &pj);
 }
 
 /* ====================================================================== */
@@ -514,13 +608,12 @@ static void draw_ui(ts_renderer *r, const ts_ui_cmd *ui, int n) {
 /* ====================================================================== */
 
 static void alloc_buffers(ts_renderer *r, int w, int h) {
-  free(r->fb); free(r->depth); free(r->out); free(r->err0); free(r->err1);
+  free(r->fb); free(r->depth); free(r->out); free(r->err);
   r->W = w; r->H = h;
   r->fb = ts_xmalloc((size_t)w * h * 3 * sizeof(float));
   r->depth = ts_xmalloc((size_t)w * h * sizeof(float));
   r->out = ts_xmalloc((size_t)w * h * sizeof(uint32_t));
-  r->err0 = ts_xmalloc((size_t)(w + 2) * 3 * sizeof(float));
-  r->err1 = ts_xmalloc((size_t)(w + 2) * 3 * sizeof(float));
+  r->err = ts_xmalloc((size_t)(w + 2) * 3 * 2 * MAX_BANDS * sizeof(float));
   if (r->sdl_tex) SDL_DestroyTexture(r->sdl_tex);
   r->sdl_tex = SDL_CreateTexture(r->sdl, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, w, h);
   if (!r->sdl_tex) fprintf(stderr, "SDL_CreateTexture: %s\n", SDL_GetError());
@@ -544,8 +637,9 @@ static void sw_destroy(ts_renderer *r) {
   for (int i = 0; i < r->nmeshes; i++) if (r->meshes[i].valid) { free(r->meshes[i].verts); free(r->meshes[i].idx); }
   for (int i = 0; i < r->ntexs; i++) if (r->texs[i].valid)
     for (int l = 0; l < r->texs[i].nlevels; l++) free(r->texs[i].lv[l].rgb);
-  free(r->meshes); free(r->texs); free(r->vs_buf); free(r->sc_buf);
-  free(r->fb); free(r->depth); free(r->out); free(r->err0); free(r->err1);
+  free(r->meshes); free(r->texs); free(r->ar_v); free(r->ar_s); free(r->tris); free(r->ctxs); free(r->bin_idx); free(r->bin_start);
+  ts_pool_destroy(r->pool);
+  free(r->fb); free(r->depth); free(r->out); free(r->err);
   if (r->sdl_tex) SDL_DestroyTexture(r->sdl_tex);
   if (r->sdl) SDL_DestroyRenderer(r->sdl);
   free(r);
@@ -616,16 +710,31 @@ static void sw_render(ts_renderer *r, const ts_scene *scene, const ts_render_set
   int W = r->W, H = r->H;
   size_t npix = (size_t)W * H;
 
-  /* --- Clear --- */
-  float bg[3];
-  switch (s->view_mode) {
-    case TS_VIEW_TEXTURED: bg[0] = scene->light.sky_color.x; bg[1] = scene->light.sky_color.y; bg[2] = scene->light.sky_color.z; break;
-    case TS_VIEW_WIREFRAME: bg[0] = 0.01f; bg[1] = 0.01f; bg[2] = 0.02f; break;
-    case TS_VIEW_ZBUFFER: bg[0] = bg[1] = bg[2] = 0.0f; break;
-    default: bg[0] = bg[1] = bg[2] = 0.08f;
+  /* --- Thread-Pool (Anzahl aenderbar zur Laufzeit) --- */
+  int want = s->threads <= 0 ? ts_pool_auto_threads() : (s->threads > 32 ? 32 : s->threads);
+  if (!r->pool || r->nthreads_req != want) {
+    ts_pool_destroy(r->pool);
+    r->pool = ts_pool_create(want);
+    r->nthreads_req = want;
   }
-  for (size_t i = 0; i < npix; i++) { r->fb[i * 3] = bg[0]; r->fb[i * 3 + 1] = bg[1]; r->fb[i * 3 + 2] = bg[2]; r->depth[i] = 2.0f; }
+
+  /* --- Clear-Farbe --- */
+  band_job bj; memset(&bj, 0, sizeof bj);
+  bj.r = r;
+  switch (s->view_mode) {
+    case TS_VIEW_TEXTURED: bj.bg[0] = scene->light.sky_color.x; bj.bg[1] = scene->light.sky_color.y; bj.bg[2] = scene->light.sky_color.z; break;
+    case TS_VIEW_WIREFRAME: bj.bg[0] = 0.01f; bj.bg[1] = 0.01f; bj.bg[2] = 0.02f; break;
+    case TS_VIEW_ZBUFFER: bj.bg[0] = bj.bg[1] = bj.bg[2] = 0.0f; break;
+    default: bj.bg[0] = bj.bg[1] = bj.bg[2] = 0.08f;
+  }
   r->st_in = r->st_drawn = 0;
+  r->ar_n = 0; r->ntris = 0; r->nctx = 0;
+  const int nb = (H + BAND_H - 1) / BAND_H;
+  bj.nb = nb;
+  if (s->view_mode == TS_VIEW_WIREFRAME) {   /* Linien werden direkt gezeichnet -> seriell vorher loeschen */
+    for (size_t i = 0; i < npix; i++) { r->fb[i * 3] = bj.bg[0]; r->fb[i * 3 + 1] = bj.bg[1]; r->fb[i * 3 + 2] = bj.bg[2]; r->depth[i] = 2.0f; }
+    bj.clear = 0;
+  } else bj.clear = 1;
 
   draw_ctx c;
   memset(&c, 0, sizeof c);
@@ -635,6 +744,8 @@ static void sw_render(ts_renderer *r, const ts_scene *scene, const ts_render_set
   c.ortho = (M4(*P, 3, 3) != 0.0f);
   c.oa = M4(*P, 2, 2); c.ob = M4(*P, 2, 3);
 
+  double tS = SDL_GetPerformanceCounter();
+  /* ---- Phase A (seriell): Vertex-Shader, Clipping, Culling -> Dreiecksliste ---- */
   for (int ii = 0; ii < scene->ninstances; ii++) {
     const ts_instance *in = &scene->instances[ii];
     if (!(in->flags & TS_INST_VISIBLE)) continue;
@@ -667,31 +778,47 @@ static void sw_render(ts_renderer *r, const ts_scene *scene, const ts_render_set
       if (all) { r->st_in += (int)(m->nidx / 3); continue; }
     }
 
-    /* --- Vertex-Shader ueber die ganze Mesh --- */
-    if (m->nverts > r->vs_cap) {
-      r->vs_cap = m->nverts + 1024;
-      r->vs_buf = ts_xrealloc(r->vs_buf, r->vs_cap * sizeof(vtx));
-    }
-    for (uint32_t v = 0; v < m->nverts; v++) vertex_shader(&m->verts[v], &u, &r->vs_buf[v]);
+    if (r->nctx == r->capctx) { r->capctx = r->capctx ? r->capctx * 2 : 256; r->ctxs = ts_xrealloc(r->ctxs, (size_t)r->capctx * sizeof(draw_ctx)); }
+    int ctx_index = r->nctx++;
+    r->ctxs[ctx_index] = c;
 
-    /* --- Dreiecke: Clipping -> Viewport -> Culling -> Raster --- */
+    /* --- Vertex-Shader ueber die ganze Mesh (Ausgabe in die Arena) --- */
+    size_t base = arena_alloc(r, m->nverts);
+    for (uint32_t v = 0; v < m->nverts; v++) {
+      vertex_shader(&m->verts[v], &u, &r->ar_v[base + v]);
+      to_screen(&c, &r->ar_v[base + v], &r->ar_s[base + v]);
+    }
+
+    /* --- Dreiecke: Clipping -> Culling -> Dreiecksliste --- */
     for (uint32_t t = 0; t + 2 < m->nidx; t += 3) {
       uint32_t i0 = m->idx[t], i1 = m->idx[t + 1], i2 = m->idx[t + 2];
       if (i0 >= m->nverts || i1 >= m->nverts || i2 >= m->nverts) continue;
       r->st_in++;
-      vtx poly[16];
-      poly[0] = r->vs_buf[i0]; poly[1] = r->vs_buf[i1]; poly[2] = r->vs_buf[i2];
-      int o0 = outcode(&poly[0].clip), o1 = outcode(&poly[1].clip), o2 = outcode(&poly[2].clip);
+      const vtx *a = &r->ar_v[base + i0], *b = &r->ar_v[base + i1], *d = &r->ar_v[base + i2];
+      int o0 = outcode(&a->clip), o1 = outcode(&b->clip), o2 = outcode(&d->clip);
       if (o0 & o1 & o2) continue;                 /* komplett ausserhalb */
-      int n = 3;
-      if (o0 | o1 | o2) { n = clip_polygon(poly, 3); if (n < 3) continue; }
-      draw_polygon(&c, poly, n, &r->st_drawn);
+      if (o0 | o1 | o2) {
+        vtx poly[16];
+        poly[0] = *a; poly[1] = *b; poly[2] = *d;
+        int n = clip_polygon(poly, 3);
+        if (n < 3) continue;
+        emit_polygon(&c, ctx_index, poly, n, &r->st_drawn);   /* kann die Arena vergroessern: a,b,d nicht mehr benutzen */
+      } else {
+        emit_tri(&c, ctx_index, (uint32_t)(base + i0), (uint32_t)(base + i1), (uint32_t)(base + i2), &r->st_drawn);
+      }
     }
   }
 
+  double tA = SDL_GetPerformanceCounter();
+  /* ---- Phase B (parallel): Zeilenbaender rastern ---- */
+  bin_tris(r, nb);
+  ts_pool_run(r->pool, nb, raster_band, &bj);
+
+  double tB = SDL_GetPerformanceCounter();
   /* --- Post-Processing + Ausgabe --- */
   post_process(r, s, scene->dt);
   if (scene->ui && scene->nui > 0) draw_ui(r, scene->ui, scene->nui);
+  if (getenv("TS_PROF")) { double f = 1000.0 / SDL_GetPerformanceFrequency(); fprintf(stderr, "A %.1f  B %.1f  post+ui %.1f ms  tris %zu\n", (tA - tS) * f, (tB - tA) * f, (SDL_GetPerformanceCounter() - tB) * f, r->ntris); }
   SDL_UpdateTexture(r->sdl_tex, NULL, r->out, W * (int)sizeof(uint32_t));
   SDL_RenderClear(r->sdl);
   SDL_RenderCopy(r->sdl, r->sdl_tex, NULL, NULL);

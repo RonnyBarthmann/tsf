@@ -29,6 +29,7 @@ typedef struct {
   int keys[ACT_COUNT][2];         /* SDL_Scancode, 0 = unbelegt */
   ts_truck_config truck;
   int color_bits, dither, tonemap, auto_exposure;
+  int threads;                    /* Software-Renderer: Threads (0 = auto) */
   float ap_speed;                 /* Autopilot-Tempofaktor (1 = Standard) */
   char map_path[256];             /* Standard: maps/world.map (Fallback: generierte Weltkarte) */
 } ts_settings;

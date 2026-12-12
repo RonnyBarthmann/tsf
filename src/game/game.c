@@ -366,6 +366,7 @@ int ts_game_main(int argc, char **argv) {
     if (!strcmp(argv[i], "--backend") && i + 1 < argc) strncpy(g->set.backend, argv[++i], sizeof g->set.backend - 1);
     else if (!strcmp(argv[i], "--frames") && i + 1 < argc) max_frames = atoi(argv[++i]);
     else if (!strcmp(argv[i], "--shot") && i + 1 < argc) shot = argv[++i];
+    else if (!strcmp(argv[i], "--threads") && i + 1 < argc) g->set.threads = atoi(argv[++i]);
     else if (!strcmp(argv[i], "--demo")) strcpy(g->set.map_path, "demo");
     else if (!strcmp(argv[i], "--map") && i + 1 < argc) strncpy(g->set.map_path, argv[++i], sizeof g->set.map_path - 1);
     else if (!strcmp(argv[i], "--view") && i + 1 < argc) opt_view = atoi(argv[++i]);
@@ -388,7 +389,7 @@ int ts_game_main(int argc, char **argv) {
   ts_map_render_build(&g->mr, &g->map, g->be, g->rd);
 
   g->rs = ts_render_default_settings();
-  g->rs.color_bits = g->set.color_bits; g->rs.dither = g->set.dither; g->rs.tonemap = g->set.tonemap; g->rs.auto_exposure = g->set.auto_exposure;
+  g->rs.color_bits = g->set.color_bits; g->rs.dither = g->set.dither; g->rs.tonemap = g->set.tonemap; g->rs.auto_exposure = g->set.auto_exposure; g->rs.threads = g->set.threads;
   if (opt_view >= 0 && opt_view < TS_VIEW_COUNT) g->rs.view_mode = (ts_view_mode)opt_view;
   g->bird_dist = 40.0f; g->fov = 65.0f; g->show_hud = 1; g->rebind_slot = -1;
   ts_game_apply_config(g);
@@ -397,6 +398,7 @@ int ts_game_main(int argc, char **argv) {
   else if (g->cam == CAM_FREE) { g->free_pos = v3_add(g->map.spawn_pos, v3(0, 8, -20)); }
 
   if (opt_page > 0) g->page = (ts_menu_page)opt_page;
+  double bench_ms = 0; int bench_n = 0;
   double t_prev = platform_time(); int frames = 0; float fps = 60;
   ts_scene sc; memset(&sc, 0, sizeof sc);
   while (!g->plat.quit && !g->quit) {
@@ -439,11 +441,14 @@ int ts_game_main(int argc, char **argv) {
     else ts_game_menu_draw(g);
     sc.ui = g->ui; sc.nui = g->nui;
 
+    double t_r0 = platform_time();
     g->be->render(g->rd, &sc, &g->rs);
+    if (frames >= 5) { bench_ms += (platform_time() - t_r0) * 1000.0; bench_n++; }
     frames++;
     if (max_frames && frames >= max_frames) break;
   }
 
+  if (bench_n) printf("render: %.1f ms/Frame (%d Frames, %dx%d)\n", bench_ms / bench_n, bench_n, g->plat.width, g->plat.height);
   if (shot && g->be->screenshot) g->be->screenshot(g->rd, shot);
   ts_settings_save(&g->set, g->settings_path);
   destroy_truck_meshes(g);

@@ -99,6 +99,7 @@ typedef struct {
   float exposure;          /* manueller Faktor (oder Startwert bei auto) */
   float exposure_speed;    /* Anpassungsgeschwindigkeit */
   float exposure_target;   /* Ziel-Mittelhelligkeit (nach Tonemap) */
+  int threads;             /* Software-Renderer: Threads (0 = automatisch = CPU-Kerne) */
   int tonemap;             /* 0 = clamp, 1 = Reinhard, 2 = ACES-Naeherung */
   float zbuf_near_far[2];  /* Z-Buffer-Ansicht: Bereich (bei ortho: Hoehen min/max) */
   int zbuf_height_mode;    /* 1 = Helligkeit ~ Welt-Hoehe (Editor), 0 = ~ Tiefe */
