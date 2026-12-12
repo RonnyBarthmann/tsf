@@ -116,6 +116,7 @@ int  ts_road_lane_count(const ts_road *r);
 int  ts_road_lane_reverse(const ts_road *r, int lane);
 void ts_map_track_path(const ts_map *m, int road, int lane, ts_path_anim *out);
 /* Naechstes Segment in Fahrtrichtung (Endpunkt-Matching). 1 = gefunden. */
+int  ts_map_next_tracks(const ts_map *m, int road, int lane, int *out_road, int *out_lane, int max);   /* alle Folgespuren */
 int  ts_map_next_track(const ts_map *m, int road, int lane, int *out_road, int *out_lane);
 
 /* ---------- Render-Aufbau (map_mesh.c) ---------- */

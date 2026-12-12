@@ -37,6 +37,8 @@ const ts_action_def ts_actions[ACT_COUNT] = {
   [ACT_FREE_RIGHT]   = {"FREE_RIGHT", "FreeCam rechts", {S(D), 0}},
   [ACT_FREE_UP]      = {"FREE_UP", "FreeCam hoch", {S(E), 0}},
   [ACT_FREE_DOWN]    = {"FREE_DOWN", "FreeCam runter", {S(Q), 0}},
+  [ACT_AUTOPILOT_TOGGLE] = {"AUTOPILOT_TOGGLE", "Autopilot an/aus", {S(P), 0}},
+  [ACT_AUTOPILOT_HOLD]   = {"AUTOPILOT_HOLD", "Autopilot solange gehalten", {S(O), 0}},
   [ACT_FREE_FAST]    = {"FREE_FAST", "FreeCam schnell", {S(LSHIFT), 0}},
 };
 #undef S

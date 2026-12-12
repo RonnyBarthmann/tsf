@@ -86,3 +86,8 @@ Renderer-Interface: src/render/render.[ch]. Software-Backend kommt als EIN File 
 - [x] 6e main.c auf Spiel umstellen (Testszene als --testscene behalten)
 
 ## Phase 7 – Editor: FERTIG (src/editor/editor.[ch], Start: ./build/trucksim --editor [--map f.map] [--demo])
+
+## Autopilot: FERTIG (src/game/autopilot.[ch])
+- [x] Strassengraph, Sackgassen-Pruning, Routenwahl nur ueber endlos befahrbare Spuren
+- [x] Pure-Pursuit-Lenkung, Tempoprofil (schnell geradeaus, Bremsrampe vor Kurven, langsamer in Kurven)
+- [x] Tasten: P = Autopilot Toggle, O = Autopilot solange gehalten (umbelegbar); Test: ./build/simtest autopilot 1500

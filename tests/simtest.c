@@ -1,4 +1,5 @@
 /* simtest.c - headless Fahrphysik-Test (kein SDL) */
+#include "game/autopilot.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,7 +21,8 @@ static void report(const ts_vehicle *v, float t) {
 
 int main(int argc, char **argv) {
   ts_map map; ts_map_init(&map);
-  const int world = argc > 1 && !strcmp(argv[1], "world");
+  const int apmode = argc > 1 && !strcmp(argv[1], "autopilot");
+  const int world = apmode || (argc > 1 && !strcmp(argv[1], "world"));
   if (world) ts_map_make_world(&map); else ts_map_make_demo(&map);
   ts_truck_config cfg; ts_truck_config_default(&cfg);
   const char *test = argc > 1 ? argv[1] : "all";
@@ -69,7 +71,23 @@ int main(int argc, char **argv) {
     in.steer = 0.4f; in.throttle = 0.3f;
     for (int i = 0; i < 60 * 8; i++, t += dt) { ts_vehicle_update(&v, &in, &map, dt); if (i % 60 == 0) report(&v, t); }
   }
-  if (world) {
+  if (apmode) {
+    ts_autopilot ap; ts_ap_init(&ap); ts_ap_engage(&ap, &map, &v);
+    float secs = argc > 2 ? (float)atof(argv[2]) : 300.0f;
+    float dist = 0, vmaxs = 0; vec3 last = v.body[0].pos; int stuck = 0;
+    printf("-- Autopilot (%.0f s)\n", secs);
+    for (int i = 0; i < (int)(60 * secs); i++, t += dt) {
+      ts_ap_update(&ap, &map, &v, dt, &in);
+      ts_vehicle_update(&v, &in, &map, dt);
+      vec3 p = v.body[0].pos; dist += hypotf(p.x - last.x, p.z - last.z); last = p;
+      if (v.speed > vmaxs) vmaxs = v.speed;
+      if (fabsf(v.speed) < 0.3f && t > 20) stuck++; else stuck = 0;
+      if (i % 300 == 0) printf("t=%5.0f pos=(%7.1f,%7.1f) v=%5.1f vt=%5.1f err=%4.1f road=%d %s\n", t, p.x, p.z, v.speed * 3.6f, ap.v_target * 3.6f, ap.lat_err, ap.plan_road[0], ap.status);
+    }
+    printf("Strecke %.0f m, vmax %.0f km/h, stehend-ticks %d\n", dist, vmaxs * 3.6f, stuck);
+    return 0;
+  }
+  if (world && !apmode) {
     ts_npc_world nw; ts_npc_world_init(&nw);
     ts_npc_cb_data cb = {&nw, &map, &v};
     v.collide_cb = ts_npc_player_callback; v.collide_user = &cb;

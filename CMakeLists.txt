@@ -28,6 +28,7 @@ set(TS_SOURCES
   src/game/map_mesh.c
   src/game/prefab.c
   src/game/generator.c
+  src/game/autopilot.c
   src/game/game.c
   src/game/game_menu.c
   src/game/game_settings.c
@@ -76,6 +77,6 @@ else()
 endif()
 
 # --- Headless-Physiktest (ohne SDL) ---
-add_executable(simtest tests/simtest.c src/physics/body.c src/physics/vehicle.c src/physics/collide.c src/physics/npc.c src/game/map.c src/game/prefab.c src/game/generator.c src/core/util.c)
+add_executable(simtest tests/simtest.c src/physics/body.c src/physics/vehicle.c src/physics/collide.c src/physics/npc.c src/game/map.c src/game/prefab.c src/game/generator.c src/game/autopilot.c src/core/util.c)
 target_include_directories(simtest PRIVATE src)
 target_link_libraries(simtest PRIVATE m)

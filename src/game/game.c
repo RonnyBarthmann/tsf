@@ -130,6 +130,7 @@ void ts_game_respawn(ts_game *g) {
   ts_vehicle_init(&g->veh, &g->set.truck, &g->map, g->map.spawn_pos.x, g->map.spawn_pos.z, g->map.spawn_yaw);
   spawn_npcs(g);
   g->cb.w = &g->npcs; g->cb.m = &g->map; g->cb.v = &g->veh;
+  g->ap_on = 0; g->ap_active = 0;
   g->veh.collide_cb = ts_npc_player_callback; g->veh.collide_user = &g->cb;
   if (g->cam_wheel >= g->veh.nwheels) g->cam_wheel = 0;
 }
@@ -233,6 +234,9 @@ static void draw_hud(ts_game *g, float fps) {
           ts_action_down(g, ACT_DIFFLOCK) || g->veh.diff_lock ? "AN" : "aus", ts_action_down(g, ACT_HANDBRAKE) ? "AN" : "aus");
   ui_text(g, 16, 102, 1, 0.8f, 0.8f, 0.8f, "Masse %.1f t  Kamera: %s", ts_vehicle_total_mass(v) / 1000.0f, ts_cam_name(g->cam));
 
+  if (g->ap_active)
+    ui_text(g, 16, 124, 2, 0.3f, 1.0f, 0.4f, "AUTOPILOT %s  Ziel %.0f km/h", g->ap.status, g->ap.v_target * 3.6f);
+
   /* Raeder: Last (Farbe) / Schlupf */
   float x0 = W - 20.0f - 18.0f * (v->nwheels / 2);
   for (int i = 0; i < v->nwheels; i++) {
@@ -269,6 +273,24 @@ static void game_update_driving(ts_game *g, float dt) {
     in.shift_up = ts_action_pressed(g, ACT_SHIFT_UP);
     in.shift_down = ts_action_pressed(g, ACT_SHIFT_DOWN);
   }
+  /* Autopilot: Toggle (P) oder solange Halte-Taste (O) gedrueckt; manuelles Bremsen/Lenken schaltet Toggle ab */
+  if (!free_cam) {
+    int hold = ts_action_down(g, ACT_AUTOPILOT_HOLD);
+    if (ts_action_pressed(g, ACT_AUTOPILOT_TOGGLE)) g->ap_on = !g->ap_on;
+    if (g->ap_on && (in.brake > 0.5f || in.handbrake > 0.5f || fabsf(st_target) > 0.5f)) g->ap_on = 0;
+    int act = g->ap_on || hold;
+    if (act && !g->ap_active) ts_ap_engage(&g->ap, &g->map, &g->veh);
+    g->ap_active = act;
+    if (act) {
+      ts_vehicle_input ai;
+      ts_ap_update(&g->ap, &g->map, &g->veh, dt, &ai);
+      in = ai;
+      g->steer_in = ai.steer;
+      ai.diff_lock = g->veh.diff_lock;
+      ts_vehicle_update(&g->veh, &ai, &g->map, dt);
+      return;
+    }
+  } else g->ap_active = 0;
   float rate = (fabsf(st_target) > 0.01f ? 2.2f : 4.0f) * dt;
   g->steer_in += ts_clampf(st_target - g->steer_in, -rate, rate);
   in.steer = g->steer_in;
@@ -328,6 +350,7 @@ static void game_render_hotkeys(ts_game *g, float dt) {
 
 int ts_game_main(int argc, char **argv) {
   ts_game *g = ts_xcalloc(1, sizeof *g);
+  ts_ap_init(&g->ap);
   strcpy(g->settings_path, "settings.cfg");
   ts_settings_defaults(&g->set);
   ts_settings_load(&g->set, g->settings_path);
@@ -420,6 +443,7 @@ int ts_game_main(int argc, char **argv) {
   destroy_truck_meshes(g);
   ts_map_render_free(&g->mr);
   ts_npc_world_free(&g->npcs);
+  ts_ap_free(&g->ap);
   ts_map_free(&g->map);
   g->be->destroy(g->rd);
   platform_shutdown(&g->plat);

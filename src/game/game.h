@@ -7,6 +7,7 @@
 #include "physics/vehicle.h"
 #include "physics/npc.h"
 #include "game/map.h"
+#include "game/autopilot.h"
 
 /* ---------- Aktionen / Tastenbelegung ---------- */
 typedef enum {
@@ -15,6 +16,7 @@ typedef enum {
   ACT_VIEW_TEXTURED, ACT_VIEW_ZBUFFER, ACT_VIEW_WIRE, ACT_VIEW_NORMALS_VIEW, ACT_VIEW_NORMALS_WORLD,
   ACT_DITHER, ACT_BITS_DOWN, ACT_BITS_UP, ACT_AUTOEXPOSURE, ACT_TONEMAP, ACT_EXPOSURE_DOWN, ACT_EXPOSURE_UP,
   ACT_FREE_FORWARD, ACT_FREE_BACK, ACT_FREE_LEFT, ACT_FREE_RIGHT, ACT_FREE_UP, ACT_FREE_DOWN, ACT_FREE_FAST,
+  ACT_AUTOPILOT_TOGGLE, ACT_AUTOPILOT_HOLD,
   ACT_COUNT
 } ts_action;
 
@@ -80,6 +82,9 @@ typedef struct {
   ts_ui_cmd *ui; int nui, capui;
   char *uitext; size_t uitext_len, uitext_cap;
   int show_hud;
+  ts_autopilot ap;
+  int ap_on;                      /* Toggle-Zustand */
+  int ap_active;                  /* aktuell aktiv (Toggle oder Halte-Taste) */
   float fps_smooth;
 
   /* Menue */

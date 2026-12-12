@@ -83,3 +83,7 @@ Siehe `TODO.md` und `PROGRESS.md`. Offen sind u. a. das Vulkan-Backend, Kollisio
 ## Lizenz
 
 GNU General Public License, Version 3 oder neuer (siehe `LICENSE`).
+
+### Autopilot
+
+`P` schaltet den Autopilot um, `O` aktiviert ihn nur solange die Taste gehalten wird (beide umbelegbar). Er folgt der Fahrspur, faehrt auf Geraden schnell, bremst vor Kurven und waehlt an Abzweigen nur Wege ohne Sackgasse. Manuelles Bremsen/Lenken schaltet den Toggle-Modus ab.

@@ -359,14 +359,14 @@ void ts_map_track_path(const ts_map *m, int road, int lane, ts_path_anim *out) {
   out->speed = 10.0f; out->offset = 0; out->loop = 0; out->align_to_path = 1;
 }
 
-int ts_map_next_track(const ts_map *m, int road, int lane, int *out_road, int *out_lane) {
+int ts_map_next_tracks(const ts_map *m, int road, int lane, int *out_road, int *out_lane, int max) {
   const ts_road *r = &m->roads[road];
   int rev = ts_road_lane_reverse(r, lane);
   int idx = rev ? lane - r->lanes_fwd : lane;
   vec3 e = rev ? r->p0 : r->p1;
   float eyaw = rev ? r->yaw0 + TS_PI : r->yaw1;
-  int cr[16], cl[16], nc = 0;
-  for (int i = 0; i < m->nroads && nc < 16; i++) {
+  int nc = 0;
+  for (int i = 0; i < m->nroads && nc < max; i++) {
     if (i == road) continue;
     const ts_road *o = &m->roads[i];
     for (int orev = 0; orev < 2; orev++) {
@@ -379,16 +379,19 @@ int ts_map_next_track(const ts_map *m, int road, int lane, int *out_road, int *o
       int nf = orev ? o->lanes_back : o->lanes_fwd;
       if (nf <= 0) continue;
       int nidx = idx < nf ? idx : nf - 1;
-      cr[nc] = i; cl[nc] = orev ? o->lanes_fwd + nidx : nidx; nc++;
+      out_road[nc] = i; out_lane[nc] = orev ? o->lanes_fwd + nidx : nidx; nc++;
       break;
     }
   }
+  return nc;
+}
+
+int ts_map_next_track(const ts_map *m, int road, int lane, int *out_road, int *out_lane) {
+  int cr[16], cl[16];
+  int nc = ts_map_next_tracks(m, road, lane, cr, cl, 16);
   if (nc == 0) return 0;
-  /* Bei mehreren Abzweigen: bevorzugt geradeaus, sonst zufaellig (deterministisch aus Strasse/Spur) */
-  int pick = 0;
-  if (nc > 1) {
-    pick = (int)(((unsigned)road * 2654435761u + (unsigned)lane * 40503u) >> 7) % nc;
-  }
+  /* Bei mehreren Abzweigen: deterministisch pseudo-zufaellig aus Strasse/Spur */
+  int pick = nc > 1 ? (int)(((unsigned)road * 2654435761u + (unsigned)lane * 40503u) >> 7) % nc : 0;
   *out_road = cr[pick]; *out_lane = cl[pick];
   return 1;
 }
