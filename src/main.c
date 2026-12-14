@@ -6,7 +6,7 @@
  *   F6       Dithering an/aus        F7  Auto-Exposure an/aus
  *   [ / ]    Farbtiefe pro Kanal -/+ (1..8 bit)      F8  Tonemap wechseln
  *   -/=      manuelle Exposure       ESC beenden
- * Optionen: --backend software|opengl|vulkan   --frames N   --shot datei.ppm   --view N --bits N
+ * Optionen: --backend software|software_fast|opengl|vulkan   --frames N   --shot datei.ppm   --view N --bits N
  *           --demo | --map datei.map   --save-demo datei.map   --cam x y z yaw pitch
  */
 #include <stdio.h>

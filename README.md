@@ -94,3 +94,11 @@ GNU General Public License, Version 3 oder neuer (siehe `LICENSE`).
 ### Autopilot
 
 `P` schaltet den Autopilot um, `O` aktiviert ihn nur solange die Taste gehalten wird (beide umbelegbar). Er folgt der Fahrspur, faehrt auf Geraden schnell, bremst vor Kurven und waehlt an Abzweigen nur Wege ohne Sackgasse. Manuelles Bremsen/Lenken schaltet den Toggle-Modus ab.
+
+## Backend `software_fast`
+
+Stark optimierter Software-Renderer (`--backend software_fast`, auch im Einstellungsmenü): 64×64-Tile-Pipeline mit
+Thread-Pool, Nearest-Neighbour-Texturen (sqrt-kodiert, Mip pro 16-Pixel-Segment), Fixed-Point-Interpolation,
+Per-Vertex-Licht, ungefilterte Schatten-Lookups, 10-Bit-Gamma-Framebuffer, LUT für Belichtung/Tonemapping/sRGB und
+Bayer-Dithering. Unterstützt alle Ansichten (F1–F5), Nebel, Schatten, Partikel/Blending, UI, Auto-Belichtung und
+Farbtiefe. Typisch ca. 5× schneller als `software` (960×540, 2 Kerne: ~5 ms vs. ~27 ms); `TS_PROF=1` gibt Phasenzeiten aus.

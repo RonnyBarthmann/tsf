@@ -3,6 +3,7 @@
 
 const ts_backend *ts_render_find_backend(const char *name) {
   if (!name || !strcmp(name, "software")) return &ts_backend_software;
+  if (!strcmp(name, "software_fast")) return &ts_backend_software_fast;
 #ifdef TS_HAVE_OPENGL
   if (!strcmp(name, "opengl")) return &ts_backend_opengl;
 #endif

@@ -94,3 +94,22 @@ Renderer-Interface: src/render/render.[ch]. Software-Backend kommt als EIN File 
 - [x] Strassengraph, Sackgassen-Pruning, Routenwahl nur ueber endlos befahrbare Spuren
 - [x] Pure-Pursuit-Lenkung, Tempoprofil (schnell geradeaus, Bremsrampe vor Kurven, langsamer in Kurven)
 - [x] Tasten: P = Autopilot Toggle, O = Autopilot solange gehalten (umbelegbar); Test: ./build/simtest autopilot 1500
+
+## Backend "software_fast" (src/render/swfast_renderer.c)  -- Plan
+Ziel: maximal schneller reiner Software-Renderer; Optik darf "nach Software aussehen" (Nearest-Texturen, ungenaue Farben/Blending,
+Gouraud-Licht, geordnetes Dithering). KEINE Aufloesungs-Tricks. Alle Optimierungen nur in der Renderpipeline (Backend-Schnittstelle unveraendert).
+Architektur: Vertex->Dreiecks-Setup (Ebenengleichungen) -> Binning in 64x64-Tiles -> parallele Tile-Jobs (Clear/Raster/Resolve), kein Vollbild-Float-FB:
+ - Pixelformat im Tile-FB: 3x10 Bit in uint32, Gamma-2-Domaene (sqrt): Textur(8 Bit sqrt) * Licht(sqrt) = 1 Multiplikation je Kanal, keine LUT im Raster-Loop
+ - Textur: nearest, Mip-Level je 16-Pixel-Segment (aus analyt. Gradienten), pow2-Texturen, 8 Bit/Kanal sqrt-kodiert
+ - Perspektive: exakt an Segmentgrenzen (16 px), affin dazwischen (Fixed-Point u/v/Licht); Nebel + Schatten ebenfalls je Segment
+ - Beleuchtung je Vertex (Gouraud, Lichttabelle), Schatten: Schattenkarte, 2x2-PCF an Segmentgrenzen
+ - Resolve: 1024-LUT (Exposure+Tonemap+sRGB), Bayer-8x8 Dithering + Bit-Reduktion, Auto-Exposure aus Subsampling
+ - Debug-Modi (Z-Buffer, Wireframe, Normalen) ueber dieselben Tile-Pfade, Identitaets-LUT
+Schritte:
+- [x] S1 Geruest: Backend registrieren (render.c, Menue, CLI), Mesh/Textur-Upload, Fenster/Present, Clear
+- [x] S2 Geometrie: Vertex-Stufe, Clipping, Culling, Dreiecks-Setup, Binning
+- [x] S3 Tile-Rasterizer: Flat/Textur/Gouraud + Resolve/Dither -> Textured-Modus lauffaehig, Vergleich mit "software"
+- [x] S4 Modi: Z-Buffer, Normalen, Wireframe; Nebel; Blend (Partikel); UI-Overlay; Auto-Exposure
+- [x] S5 Schatten
+- [x] S6 Optimierung: Profiling, parallele Geometrie, Inner-Loop-Feinschliff, Benchmark vs "software"
+- [x] S7 Tests (alle Modi, Bits, Dither, Threads), Doku (README), Commit/Push

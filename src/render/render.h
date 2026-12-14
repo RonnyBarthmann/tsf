@@ -162,6 +162,7 @@ typedef struct {
 } ts_backend;
 
 extern const ts_backend ts_backend_software;
+extern const ts_backend ts_backend_software_fast;   /* optimierter Software-Renderer (swfast_renderer.c) */
 #ifdef TS_HAVE_OPENGL
 extern const ts_backend ts_backend_opengl;
 #endif

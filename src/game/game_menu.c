@@ -90,10 +90,10 @@ void ts_game_menu_update(ts_game *g, float dt) {
       if (!d) d = 1;
       switch (g->menu_sel) {
         case 0: {   /* Backend */
-          static const char *names[3] = {"software", "opengl", "vulkan"};
-          int cur = 0; for (int i = 0; i < 3; i++) if (!strcmp(g->set.backend, names[i])) cur = i;
-          for (int tries = 0; tries < 3; tries++) {
-            cur = (cur + d + 3) % 3;
+          static const char *names[4] = {"software", "software_fast", "opengl", "vulkan"};
+          int cur = 0; for (int i = 0; i < 4; i++) if (!strcmp(g->set.backend, names[i])) cur = i;
+          for (int tries = 0; tries < 4; tries++) {
+            cur = (cur + d + 4) % 4;
             if (ts_render_find_backend(names[cur])) break;
           }
           if (!ts_render_find_backend(names[cur])) { cur = 0; set_status(g, "Kein anderes Backend gebaut"); }

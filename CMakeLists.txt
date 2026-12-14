@@ -40,6 +40,7 @@ set(TS_SOURCES
   src/physics/collide.c
   src/physics/npc.c
   src/render/sw_renderer.c
+  src/render/swfast_renderer.c
 )
 
 set(TS_DEFS "")
